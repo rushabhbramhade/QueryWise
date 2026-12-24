@@ -23,3 +23,5 @@ storage/
 !.env.example
 .agent_tmp/
 frontend/tsconfig.tsbuildinfo
+*.db-shm
+*.db-wal
