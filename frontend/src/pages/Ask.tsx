@@ -6,6 +6,7 @@ import { TERMINAL_STATES } from "../lib/format";
 import type { Overview, QueryOut } from "../lib/types";
 import { Composer } from "../components/Composer";
 import { ClarificationCard } from "../components/ClarificationCard";
+import { BookIcon } from "../components/Icons";
 import { ResultView } from "../components/ResultView";
 import { Stages } from "../components/Stages";
 import { useToast } from "../components/Toast";
@@ -217,7 +218,7 @@ export function AskPage() {
                       className="btn btn-ghost btn-sm"
                       onClick={() => saveReport(exchange.query!)}
                     >
-                      Save this question to reports
+                      <BookIcon width={14} height={14} /> Save this question to reports
                     </button>
                     {exchange.query.provenance && (
                       <span className="tiny muted">
