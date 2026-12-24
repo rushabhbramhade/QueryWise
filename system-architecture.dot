@@ -1,0 +1,36 @@
+digraph QueryWise {
+  graph [rankdir=LR, bgcolor="#FFFFFF", pad="0.25", nodesep="0.38", ranksep="0.62", fontname="Inter", labelloc="t", label="QUERYWISE — HIGH-LEVEL SYSTEM ARCHITECTURE", fontsize=20, fontcolor="#17231F"];
+  node [shape=box, style="rounded,filled", fontname="Inter", fontsize=10, color="#DCE6DF", fontcolor="#17231F", fillcolor="#FFFFFF", margin="0.16,0.11"];
+  edge [color="#789489", penwidth=1.4, arrowsize=0.7, fontname="Inter", fontsize=9, fontcolor="#53685E"];
+  user [label="Business user / Admin", fillcolor="#E4F2EC", color="#BFDCCB"];
+  web [label="Next.js Web App\nChat · Sources · Reports · Admin", fillcolor="#FFFFFF"];
+  api [label="FastAPI Application\nAuth · Tenant · Query API", fillcolor="#FFFFFF"];
+  orch [label="Query Orchestrator\nIntent → Clarify → Plan → Answer", fillcolor="#E4F2EC", color="#BFDCCB"];
+  ai [label="LLM Adapter\nStructured intent / explanation", fillcolor="#F0EFFB", color="#D7D3F0"];
+  sem [label="Semantic Catalog\nMetrics · Glossary · Relationships", fillcolor="#F0EFFB", color="#D7D3F0"];
+  guard [label="SQL & Policy Guard\nAST · Allowlist · Limits · RLS", fillcolor="#FFF3DC", color="#EBD8B5"];
+  conn [label="Connector Runtime\nCapabilities · Scope · Execution", fillcolor="#FFFFFF"];
+  pg [label="Customer PostgreSQL\nRead-only live query", shape=cylinder, fillcolor="#EAF1FB", color="#CAD8EE"];
+  file [label="Isolated File Workspace\nCSV / XLSX import", shape=cylinder, fillcolor="#EAF1FB", color="#CAD8EE"];
+  saas [label="SaaS APIs / Warehouses\nFuture OAuth + sync", shape=cylinder, fillcolor="#F5F7F4", color="#DCE6DF", style="rounded,dashed,filled"];
+  appdb [label="QueryWise App PostgreSQL\nTenant · Sources · Catalog · History", shape=cylinder, fillcolor="#F7F8F7"];
+  redis [label="Redis\nCache · Job state", shape=cylinder, fillcolor="#F7F8F7"];
+  worker [label="Background Worker\nImports · Refresh · Sync", fillcolor="#FFFFFF"];
+  obs [label="Telemetry & Audit\nTraces · Metrics · Events", fillcolor="#F7F8F7"];
+  user -> web -> api;
+  api -> orch;
+  orch -> ai [dir=both];
+  orch -> sem [dir=both];
+  orch -> guard;
+  guard -> conn -> pg;
+  conn -> file;
+  conn -> saas [style=dashed];
+  api -> appdb [dir=both];
+  api -> redis [dir=both];
+  worker -> conn;
+  worker -> appdb;
+  api -> obs [style=dashed];
+  orch -> obs [style=dashed];
+  {rank=same; ai; sem}
+  {rank=same; pg; file; saas}
+}

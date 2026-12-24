@@ -1,1 +1,161 @@
 # QueryWise
+
+QueryWise answers business questions from governed data. You ask in plain language. It
+either answers with evidence, asks one clarifying question, explains why a question is out
+of scope, or refuses a request that would change data.
+
+This repository holds the Phase 1 MVP: a FastAPI backend with a semantic layer and a SQL
+guard, plus a React workspace UI. The specifications in this folder are the source of truth;
+the code implements them.
+
+## What works today
+
+- **Plain-language questions** mapped to approved metrics in the semantic catalog.
+- **Four decision classes** from `AI_BEHAVIOR_POLICY.md`: `CLEAR`, `AMBIGUOUS`, `UNSUPPORTED`,
+  `DENIED`.
+- **One clarifying question** when a phrase matches competing metric definitions, with the
+  answer recorded on the query.
+- **Provenance for every answer**: metric name and version, source, freshness, filters,
+  row count, validation checks, interpretation mode, correlation ID, assumptions and
+  limitations.
+- **Read-only execution**: every generated statement is parsed, checked against approved
+  objects and columns, clamped to a row cap, and run with a statement timeout.
+- **Workspace isolation and roles**: owner, admin, analyst and business user. Permissions
+  are enforced server-side on every request.
+- **Audit log and query history** with outcome, metric version, freshness and actor.
+- **Saved questions** (reports) that re-run with current permissions and freshness.
+
+## Quickstart
+
+Requirements: Python 3.11+, Node 18+.
+
+### Backend
+
+```bash
+cd backend
+python -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/uvicorn app.main:app --reload --port 8000
+```
+
+The first start creates the application database, builds a demo commerce dataset and seeds
+two workspaces (Acme Commerce and Globex Retail). Data lives in `backend/var/` and is
+git-ignored.
+
+### Frontend
+
+```bash
+cd frontend
+npm install
+npm run dev          # http://localhost:5173, proxies /api to :8000
+```
+
+For a single-origin deployment, build the UI and let the API serve it:
+
+```bash
+cd frontend && npm run build
+cd ../backend && .venv/bin/uvicorn app.main:app --port 8000   # serves frontend/dist
+```
+
+### Demo accounts
+
+Password for every seeded account: `demo-password`.
+
+| Email | Role | Workspace |
+| --- | --- | --- |
+| `ada@acme.test` | Owner | Acme Commerce |
+| `ravi@acme.test` | Admin | Acme Commerce |
+| `milo@acme.test` | Analyst | Acme Commerce |
+| `bea@acme.test` | Business user | Acme Commerce |
+| `gary@globex.test` | Owner | Globex Retail |
+
+### Try the decision classes
+
+| Question | Expected |
+| --- | --- |
+| `What was net revenue in the last 90 days?` | `CLEAR` — answered with provenance |
+| `What was revenue last month?` | `AMBIGUOUS` — one question: Gross sales or Net revenue? |
+| `What is the profit margin for each product?` | `UNSUPPORTED` — explains the gap |
+| `How many staff work in each region?` | `DENIED` — outside the approved data scope |
+| `Delete all cancelled orders` | `DENIED` — QueryWise is read-only |
+
+## Repository layout
+
+```
+backend/
+  app/
+    api/            auth, sources, catalog, queries, conversations, feedback,
+                    audit events, overview, files, team
+    engine/         intent detection, semantic catalog, planner, guard,
+                    orchestrator, summarizer
+    connectors/     connector contract, SQLite and PostgreSQL adapters
+    models.py       tenants, users, sources, objects, metrics, queries,
+                    clarifications, feedback, reports, audit events
+    seed.py         demo dataset and workspace seeding
+  tests/            API, guard and policy tests (pytest)
+frontend/
+  src/
+    pages/          Overview, Ask, Sources, Catalog, History, Reports, Team, Settings
+    components/     AppShell, Composer, ClarificationCard, ResultView, Badge, Modal, Toast
+    lib/            typed API client, formatting, types
+    styles/         design tokens and application styles
+```
+
+## API surface
+
+All endpoints live under `/api/v1`. Authentication is a signed bearer session token from
+`POST /auth/login`.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /auth/login`, `GET /auth/me` | Session |
+| `POST /queries`, `GET /queries/{id}` | Submit a question, read a query |
+| `POST /queries/{id}/clarifications` | Answer the clarifying question |
+| `GET /conversations/{id}` | Follow-up thread |
+| `GET/POST /sources`, `GET /sources/{id}/objects` | Data sources and discovered objects |
+| `POST /sources/{id}/scope` | Approve objects and columns |
+| `GET/POST/PATCH /semantic-models` | Metric definitions and glossary |
+| `GET /history`, `GET /overview` | Workspace activity and health |
+| `POST /feedback` | Correct / incorrect / incomplete verdict |
+| `GET /audit-events`, `GET /team` | Governance views |
+| `GET/POST/DELETE /reports` | Saved questions |
+
+Open `/docs` for the generated OpenAPI reference.
+
+## Tests
+
+```bash
+cd backend && .venv/bin/python -m pytest -q
+cd frontend && npx tsc --noEmit && npm run build
+```
+
+The suite covers the four decision classes, the clarification round trip, tenant isolation,
+role enforcement, SQL guard rejections (writes, DDL, multi-statement, `SELECT *`, excluded
+columns, unknown tables, subqueries, disallowed functions), provenance completeness, audit
+records and the metric validation path.
+
+## Guardrails
+
+- Generated SQL must be a single `SELECT` over approved objects and columns. Values are
+  bound as parameters, never concatenated.
+- Write, DDL, administrative and multi-statement SQL is rejected before execution.
+- Results are capped (`MAX_ROWS`, default 500) and truncation is labelled in the answer.
+- Every query records a correlation ID that links the answer, the audit event and the logs.
+- Secrets and row-level values are never written to the audit log.
+
+## Known limitations
+
+- Reports are stored in the browser in this release; a server-side saved-report store is on
+  the roadmap.
+- The deterministic engine handles the seeded commerce domain. A configured LLM provider can
+  interpret phrasing, but the semantic layer and the SQL guard still bound what can run.
+- SQLite is the local default. PostgreSQL sources are supported through the connector
+  contract; see `CONNECTOR_CONTRACT.md`.
+
+## Documents
+
+- `ENGINEERING_AND_PRODUCT_RULES.md` — normative engineering, AI, SQL and API rules.
+- `AI_BEHAVIOR_POLICY.md` — decision classes, clarification and explanation policy.
+- `ARCHITECTURE.md`, `QUERY_LIFECYCLE.md`, `CONNECTOR_CONTRACT.md` — system design.
+- `DESIGN_SYSTEM.md`, `design-tokens.css` — "Quiet Intelligence" interface language.
+- `DELIVERY_ROADMAP.md`, `QUALITY_GATES.md` — plan and release bar.

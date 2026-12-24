@@ -1,0 +1,33 @@
+sequenceDiagram
+  participant User
+  participant Web
+  participant API
+  participant Access as Access Policy
+  participant Sem as Semantic Catalog
+  participant Model as LLM Adapter
+  participant Guard as SQL Guard
+  participant Source as Connector / Source
+  User->>Web: Ask a question
+  Web->>API: POST /queries
+  API->>Access: Authorize tenant, role and data scope
+  Access-->>API: Authorized object scope
+  API->>Sem: Retrieve approved relevant context
+  Sem-->>API: Schema, metrics and relationships
+  API->>Model: Extract structured intent
+  Model-->>API: Intent JSON
+  API->>API: Detect unsupported or ambiguous intent
+  alt Material ambiguity
+    API-->>Web: Clarification options
+    Web-->>User: Ask one focused question
+    User->>Web: Select interpretation
+    Web->>API: Submit clarification
+  end
+  API->>Model: Generate structured plan and query candidate
+  Model-->>API: Plan and candidate
+  API->>Guard: Parse and validate
+  Guard-->>API: Approved or rejected
+  API->>Source: Execute with limits and least privilege
+  Source-->>API: Rows and execution metadata
+  API->>API: Validate result and assemble provenance
+  API-->>Web: Answer and evidence
+  Web-->>User: Render summary, chart, table and details

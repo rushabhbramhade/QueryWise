@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+backend/.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Local data / runtime
+*.db
+*.sqlite
+*.sqlite3
+!backend/app/seed/**
+storage/
+.env
+.env.*
+!.env.example
+.agent_tmp/
+frontend/tsconfig.tsbuildinfo

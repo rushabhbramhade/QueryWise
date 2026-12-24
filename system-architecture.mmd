@@ -1,0 +1,17 @@
+flowchart LR
+  U[Business user / Admin] --> WEB[Next.js Web App]
+  WEB --> API[FastAPI Application]
+  API --> ID[Identity and Tenant Policy]
+  API --> ORCH[Query Orchestrator]
+  ORCH --> SEM[Semantic Catalog]
+  ORCH --> LLM[LLM Provider Adapter]
+  ORCH --> GUARD[SQL and Policy Guard]
+  GUARD --> CONN[Connector Runtime]
+  CONN --> PG[(Customer PostgreSQL)]
+  CONN --> FILE[(Isolated File Workspace)]
+  CONN -. later .-> SAAS[SaaS APIs / Warehouses]
+  API --> APP[(QueryWise App PostgreSQL)]
+  API --> REDIS[(Redis)]
+  WORKER[Background Worker] --> CONN
+  WORKER --> APP
+  API --> OBS[Telemetry and Audit]
