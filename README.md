@@ -11,8 +11,10 @@ the code implements them.
 ## What works today
 
 - **Plain-language questions** mapped to approved metrics in the semantic catalog.
-- **Four decision classes** from `AI_BEHAVIOR_POLICY.md`: `CLEAR`, `AMBIGUOUS`, `UNSUPPORTED`,
-  `DENIED`.
+- **Five decision classes**: `CLEAR`, `AMBIGUOUS`, `UNSUPPORTED` (a business concept the
+  catalog cannot answer), `NOT_SUPPORTED` (a product capability that does not exist yet) and
+  `DENIED` (a policy refusal). The first four come from `AI_BEHAVIOR_POLICY.md`; `NOT_SUPPORTED`
+  is the Phase 1 extension that keeps "we cannot measure that" separate from "we do not do that".
 - **One clarifying question** when a phrase matches competing metric definitions, with the
   answer recorded on the query.
 - **Provenance for every answer**: metric name and version, source, freshness, filters,
@@ -24,6 +26,13 @@ the code implements them.
   are enforced server-side on every request.
 - **Audit log and query history** with outcome, metric version, freshness and actor.
 - **Saved questions** (reports) that re-run with current permissions and freshness.
+- **Questions about the workspace itself** — which database is connected, whether the source
+  is healthy, which tables and metrics are approved, what the product can do. Answered from
+  configuration with no SQL, no row access and no secrets.
+- **Optional NVIDIA Nemotron interpretation** for phrasing the rules engine does not cover.
+  The model returns a proposal that is validated against the catalog; it never writes SQL.
+- **Voice input** in the composer, using the browser Speech API. The transcript lands in the
+  same input box as typed text, so it can be corrected before it is sent.
 
 ## Quickstart
 
@@ -101,11 +110,13 @@ several tools.
 | `MAX_ROWS` | `500` | Row cap per query; truncation is labelled in answers |
 | `STATEMENT_TIMEOUT_MS` | `5000` | Per-statement timeout |
 | `MAX_SQL_BYTES` | `20000` | Reject generated SQL larger than this |
-| `LLM_API_KEY` | empty | Optional OpenAI-compatible key; empty keeps the deterministic engine |
-| `LLM_BASE_URL` | `https://api.openai.com/v1` | Provider base URL |
-| `LLM_MODEL` | `gpt-4o-mini` | Provider model |
-| `LLM_TIMEOUT_SECONDS` | `20` | Provider call timeout |
-| `PROMPT_VERSION` | `intent-v1` | Recorded on every query for traceability |
+| `LLM_PROVIDER` | `nvidia` | `nvidia`, `openai`, `openai_compatible`, `azure_openai`, `vllm` or `ollama` |
+| `LLM_API_KEY` | empty | Provider key, backend only. Empty keeps the deterministic engine |
+| `LLM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI-compatible base URL |
+| `LLM_MODEL` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Provider model |
+| `LLM_TIMEOUT_SECONDS` | `60` | Provider call timeout |
+| `LLM_MAX_TOKENS` | `3000` | Output budget; reasoning tokens count against it |
+| `PROMPT_VERSION` | `intent-v2` | Recorded on every query for traceability |
 | `FRONTEND_DIST` | `../frontend/dist` | Built UI served by the API; empty serves API only |
 | `CORS_ORIGINS` | `["http://localhost:5173","http://127.0.0.1:5173"]` | JSON array of allowed browser origins |
 
@@ -141,9 +152,12 @@ Password for every seeded account: `demo-password`.
 | --- | --- |
 | `What was net revenue in the last 90 days?` | `CLEAR` — answered with provenance |
 | `What was revenue last month?` | `AMBIGUOUS` — one question: Gross sales or Net revenue? |
-| `What is the profit margin for each product?` | `UNSUPPORTED` — explains the gap |
+| `What is the profit margin for each product?` | `UNSUPPORTED` — the catalog has no cost data |
+| `Predict next year's revenue.` | `NOT_SUPPORTED` — forecasting is not a product capability |
 | `How many staff work in each region?` | `DENIED` — outside the approved data scope |
 | `Delete all cancelled orders` | `DENIED` — QueryWise is read-only |
+| `Which database are you using?` | `CLEAR` — workspace answer, no SQL executed |
+| `What metrics can I ask about?` | `CLEAR` — the approved metric list for this workspace |
 
 ## Repository layout
 
@@ -153,7 +167,8 @@ backend/
     api/            auth, sources, catalog, queries, conversations, feedback,
                     audit events, overview, files, team
     engine/         intent detection, semantic catalog, planner, guard,
-                    orchestrator, summarizer
+                    orchestrator, summarizer, system_info, nlu
+    llm/            provider abstraction (base, registry, OpenAI-compatible client)
     connectors/     connector contract, SQLite and PostgreSQL adapters
     models.py       tenants, users, sources, objects, metrics, queries,
                     clarifications, feedback, reports, audit events
@@ -163,7 +178,8 @@ frontend/
   src/
     pages/          Overview, Ask, Sources, Catalog, History, Reports, Team, Settings
     components/     AppShell, Composer, ClarificationCard, ResultView, Badge, Modal, Toast
-    lib/            typed API client, formatting, types
+    lib/            typed API client, formatting, types, speech recognition hook
+    test/           Vitest setup and a fake SpeechRecognition
     styles/         design tokens and application styles
 ```
 
@@ -192,13 +208,27 @@ Open `/docs` for the generated OpenAPI reference.
 
 ```bash
 cd backend && .venv/bin/python -m pytest -q
-cd frontend && npx tsc --noEmit && npm run build
+cd frontend && npx tsc -b --noEmit && npm test && npm run build
 ```
 
 The suite covers the four decision classes, the clarification round trip, tenant isolation,
 role enforcement, SQL guard rejections (writes, DDL, multi-statement, `SELECT *`, excluded
 columns, unknown tables, subqueries, disallowed functions), provenance completeness, audit
 records and the metric validation path.
+
+The newer suites pin the behaviour added for Nemotron, workspace questions and voice input:
+
+- `backend/tests/test_system_information.py` — workspace answers, no SQL, no secrets,
+  tenant scoping, audit trail.
+- `backend/tests/test_decisions.py` — the five decision classes stay distinct.
+- `backend/tests/test_nlu.py` — invented metrics, dimensions, filters, periods and limits are
+  rejected before planning.
+- `backend/tests/test_model_fallback.py` — valid proposals run through the normal pipeline;
+  invented ones, policy questions and provider failures fall back safely.
+- `backend/tests/test_llm_provider.py` — transport mapping (timeout, auth, 5xx, bad JSON,
+  truncation) with no live calls.
+- `frontend/src/components/Composer.test.tsx` — dictation, stop, unsupported browsers, blocked
+  microphones, silent sessions, and that transcripts are never auto-submitted.
 
 ## Guardrails
 
@@ -215,6 +245,9 @@ records and the metric validation path.
   the roadmap.
 - The deterministic engine handles the seeded commerce domain. A configured LLM provider can
   interpret phrasing, but the semantic layer and the SQL guard still bound what can run.
+- Voice input depends on the browser Speech API (Chrome, Edge, Safari). Firefox is not
+  supported; the microphone is disabled there and typing still works. Audio is handled by the
+  browser's speech service, so the transcript should be reviewed before it is sent.
 - SQLite is the local default. PostgreSQL sources are supported through the connector
   contract; see `CONNECTOR_CONTRACT.md`.
 

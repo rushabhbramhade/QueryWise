@@ -15,12 +15,27 @@ os.environ["DEMO_SOURCE_PATH"] = str(TMP / "demo" / "commerce.db")
 os.environ["SECRET_KEY"] = "test-secret-key"
 os.environ["ALLOW_DEV_LOGIN"] = "true"
 os.environ["MAX_ROWS"] = "50"
+# Tests never call a live provider: interpretation is mocked per test.
+os.environ["LLM_API_KEY"] = ""
+os.environ["LLM_PROVIDER"] = "nvidia"
+os.environ["LLM_MODEL"] = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+os.environ["LLM_BASE_URL"] = "https://integrate.api.nvidia.com/v1"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
 
 PASSWORD = "demo-password"
+
+
+@pytest.fixture(autouse=True)
+def _clear_interpretation_cache():
+    """Model proposals are cached in-process; every test starts from a cold cache."""
+    from app.engine.nlu import clear_cache
+
+    clear_cache()
+    yield
+    clear_cache()
 
 
 @pytest.fixture(scope="session")

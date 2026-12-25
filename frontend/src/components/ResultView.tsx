@@ -12,6 +12,7 @@ import {
   CheckIcon,
   DownloadIcon,
   ShieldIcon,
+  SparkIcon,
   ThumbDownIcon,
   ThumbUpIcon,
   XIcon,
@@ -175,6 +176,51 @@ function ResultTable({ query }: { query: QueryOut }) {
   );
 }
 
+function SystemInfoCard({ query }: { query: QueryOut }) {
+  const system = query.system;
+  if (!system) return null;
+
+  return (
+    <div className="system-card">
+      <div className="system-card-head">
+        <span className="system-icon" aria-hidden>
+          <SparkIcon width={16} height={16} />
+        </span>
+        <div>
+          <div className="card-title">{system.title}</div>
+          <div className="tiny muted">
+            Answered from workspace configuration. No query was run against your data.
+          </div>
+        </div>
+      </div>
+
+      {system.facts.length > 0 && (
+        <dl className="system-facts">
+          {system.facts.map((fact) => (
+            <div className="system-fact" key={`${fact.label}-${fact.value}`}>
+              <dt>{fact.label}</dt>
+              <dd>{fact.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+
+      {system.items.length > 0 && (
+        <div>
+          <div className="tiny muted" style={{ marginBottom: 6 }}>
+            {system.items_label ?? "Details"}
+          </div>
+          <ul className="system-items">
+            {system.items.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ResultView({
   query,
   canExport,
@@ -191,21 +237,29 @@ export function ResultView({
 
   if (query.state === "CLARIFICATION_REQUIRED") return null;
 
-  const isProblem = ["UNSUPPORTED", "DENIED", "REJECTED", "FAILED", "TIMED_OUT", "CANCELLED"].includes(
-    query.state,
-  );
+  const isProblem = [
+    "UNSUPPORTED",
+    "NOT_SUPPORTED",
+    "DENIED",
+    "REJECTED",
+    "FAILED",
+    "TIMED_OUT",
+    "CANCELLED",
+  ].includes(query.state);
+  const isSystemAnswer = query.answer_kind === "system_information" && !!query.system;
 
   return (
     <article className="answer-card" aria-label="Answer">
       <div className="answer-head">
         <div className="answer-meta">
           <DecisionBadge decision={query.decision} />
-          {query.state === "DELIVERED" && (
+          {query.state === "DELIVERED" && !isSystemAnswer && (
             <span className="badge badge-neutral">
               <ShieldIcon width={12} height={12} />
               Read-only query
             </span>
           )}
+          {isSystemAnswer && <span className="badge badge-neutral">Application information</span>}
           {query.state === "PARTIAL" && <span className="badge badge-warning">Partial result</span>}
           {provenance && <span className="badge badge-live">{provenance.freshness_label}</span>}
         </div>
@@ -216,6 +270,17 @@ export function ResultView({
             <div>
               <strong>{STATE_LABELS[query.state] ?? query.state}</strong>
               <p style={{ marginTop: 2 }}>{query.answer ?? query.error_message ?? "No answer."}</p>
+              {query.state === "UNSUPPORTED" && (
+                <p className="tiny" style={{ marginTop: 6, opacity: 0.85 }}>
+                  The metric or data this needs is not part of the approved semantic catalog. An
+                  administrator can add it in Semantic catalog.
+                </p>
+              )}
+              {query.state === "NOT_SUPPORTED" && (
+                <p className="tiny" style={{ marginTop: 6, opacity: 0.85 }}>
+                  This is a product capability that does not exist yet, not a missing metric.
+                </p>
+              )}
               {query.error_code && (
                 <p className="tiny" style={{ marginTop: 4, opacity: 0.75 }}>
                   Reference: {query.error_code} · {query.correlation_id}
@@ -223,6 +288,8 @@ export function ResultView({
               )}
             </div>
           </div>
+        ) : isSystemAnswer ? (
+          <SystemInfoCard query={query} />
         ) : (
           <p className="answer-text">{query.answer}</p>
         )}
@@ -254,7 +321,7 @@ export function ResultView({
         )}
       </div>
 
-      {!isProblem && (
+      {!isProblem && (query.result || provenance) && (
         <div className="answer-body">
           <TrendChart query={query} />
           <ResultTable query={query} />
@@ -292,7 +359,12 @@ export function ResultView({
                       : provenance.validation_status || "Not recorded"}
                   </dd>
                   <dt>Interpretation</dt>
-                  <dd>{provenance.model_provider} / {provenance.model_name}</dd>
+                  <dd>
+                    {provenance.model_provider} / {provenance.model_name}
+                    {provenance.model_status === "ok" && " (validated against the catalog)"}
+                    {provenance.model_status === "failed" && " (model unavailable, rules used)"}
+                    {provenance.model_status === "not_configured" && " (rules only)"}
+                  </dd>
                   <dt>Correlation ID</dt>
                   <dd className="mono">{provenance.correlation_id}</dd>
                 </dl>

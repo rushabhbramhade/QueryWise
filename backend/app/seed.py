@@ -247,6 +247,8 @@ STARTER_QUESTIONS = [
     "Which countries generated the most net revenue this quarter?",
     "How many active customers did we have in the last 30 days?",
     "Show monthly net revenue for the last 6 months",
+    "Which database are you using?",
+    "What metrics can I ask about?",
 ]
 
 

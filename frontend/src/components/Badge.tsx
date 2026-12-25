@@ -60,6 +60,7 @@ const DECISION_LABELS: Record<string, string> = {
   CLEAR: "Clear",
   AMBIGUOUS: "Clarification",
   UNSUPPORTED: "Unsupported",
+  NOT_SUPPORTED: "Not supported",
   DENIED: "Not permitted",
 };
 
@@ -78,6 +79,7 @@ export function DecisionBadge({ decision }: { decision: string | null }) {
     CLEAR: "clear",
     AMBIGUOUS: "ambiguous",
     UNSUPPORTED: "unsupported",
+    NOT_SUPPORTED: "not_supported",
     DENIED: "denied",
   };
   return <Badge tone={map[decision] ?? "neutral"}>{decisionLabel(decision)}</Badge>;
@@ -88,6 +90,7 @@ const STATE_TONES: Record<string, string> = {
   PARTIAL: "warning",
   CLARIFICATION_REQUIRED: "pending",
   UNSUPPORTED: "unsupported",
+  NOT_SUPPORTED: "not_supported",
   DENIED: "denied",
   REJECTED: "rejected",
   FAILED: "failed",
@@ -101,6 +104,7 @@ const STATE_TEXT: Record<string, string> = {
   PARTIAL: "Partial",
   CLARIFICATION_REQUIRED: "Clarification",
   UNSUPPORTED: "Unsupported",
+  NOT_SUPPORTED: "Not supported",
   DENIED: "Not permitted",
   REJECTED: "Blocked",
   FAILED: "Failed",

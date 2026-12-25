@@ -31,12 +31,15 @@ class Settings(BaseSettings):
     statement_timeout_ms: int = 5000
     max_sql_bytes: int = 20_000
 
-    # Optional LLM provider (OpenAI-compatible). Deterministic engine is used when unset.
+    # Interpretation provider. Any OpenAI-compatible endpoint works; the rules engine
+    # remains the fallback and the authority for denials.
+    llm_provider: str = "nvidia"
     llm_api_key: str | None = None
-    llm_base_url: str = "https://api.openai.com/v1"
-    llm_model: str = "gpt-4o-mini"
-    llm_timeout_seconds: float = 20.0
-    prompt_version: str = "intent-v1"
+    llm_base_url: str = "https://integrate.api.nvidia.com/v1"
+    llm_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    llm_timeout_seconds: float = 60.0
+    llm_max_tokens: int = 3000
+    prompt_version: str = "intent-v2"
 
     frontend_dist: Path | None = REPO_DIR / "frontend" / "dist"
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
@@ -50,6 +53,10 @@ class Settings(BaseSettings):
     @classmethod
     def _blank_dist_disables_static(cls, value: str | Path | None) -> str | Path | None:
         return value or None
+
+    @property
+    def llm_configured(self) -> bool:
+        return bool(self.llm_api_key)
 
     @property
     def is_sqlite_app_db(self) -> bool:

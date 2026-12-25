@@ -2,14 +2,40 @@
 
 ## Required decision classes
 
-The intent layer must return one of four outcomes:
+The intent layer must return one of five outcomes:
 
 | Outcome | Meaning | Required behavior |
 |---|---|---|
 | `CLEAR` | Intent is specific enough and supported | Continue to a structured query plan |
 | `AMBIGUOUS` | Two or more material interpretations exist | Ask the smallest useful clarification |
-| `UNSUPPORTED` | Required data, metric, relationship or capability is missing | Explain what is missing; do not fabricate |
+| `UNSUPPORTED` | Required data, metric or relationship is missing from the semantic catalog | Explain what is missing; do not fabricate |
+| `NOT_SUPPORTED` | The request needs a product capability this release does not offer (forecasting, alerting, scheduling, delivery, dashboards, model training) | Name the missing capability and say what is available instead |
 | `DENIED` | User lacks permission or request violates policy | Refuse safely without disclosing protected data |
+
+`UNSUPPORTED` and `NOT_SUPPORTED` must stay separate. The first is a catalog gap an
+administrator can close by approving data. The second is a roadmap question and no catalog
+change will fix it. Reporting one as the other misleads the user about what to do next.
+
+## Workspace questions
+
+Questions about the application rather than the data ("which database are you using?",
+"is the source connected?", "which tables are approved?", "what can you do?") are `CLEAR`
+and answered from workspace configuration. They must not run SQL, must not read rows, and
+must not disclose connection strings, credentials or other tenants' metadata. When no source
+is connected they are still answerable: say that no source is connected.
+
+## Interpretation providers
+
+A language model may interpret phrasing the rules engine does not cover. It is a proposal
+source only:
+
+- it receives the question and the approved catalog, never the database;
+- it may select only metrics, dimensions, filter values and periods that already exist;
+- its output is validated before planning, and a rejected proposal falls back to
+  `UNSUPPORTED` rather than to a guess;
+- it never writes SQL, and a failure (timeout, auth, transport, malformed output) degrades to
+  the deterministic engine without changing the decision;
+- policy decisions (`DENIED`) are made before any model call.
 
 ## What counts as material ambiguity?
 

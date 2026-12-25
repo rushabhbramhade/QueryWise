@@ -212,7 +212,8 @@ export function AskPage() {
                       .catch(() => toast("Feedback could not be saved.", "error"))
                   }
                 />
-                {exchange.query.state === "DELIVERED" && (
+                {exchange.query.state === "DELIVERED" &&
+                  exchange.query.answer_kind !== "system_information" && (
                   <div className="row">
                     <button
                       className="btn btn-ghost btn-sm"

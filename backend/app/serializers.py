@@ -34,6 +34,7 @@ from .schemas import (
     RelationshipOut,
     ResultOut,
     SourceOut,
+    SystemInfoOut,
     TimeRange,
     UserOut,
 )
@@ -146,7 +147,10 @@ def query_out(db: Session, auth: AuthContext, query: QueryRequest) -> QueryOut:
         .scalars()
         .first()
     )
-    intent = Intent(**query.intent) if query.intent else None
+    intent_payload = dict(query.intent or {})
+    is_system_answer = intent_payload.get("intent_type") == "system_information"
+    intent = None if is_system_answer else (Intent(**intent_payload) if intent_payload else None)
+    system = SystemInfoOut(**intent_payload["system"]) if is_system_answer else None
     source = db.get(DataSource, query.source_id) if query.source_id else None
 
     result = None
@@ -201,6 +205,7 @@ def query_out(db: Session, auth: AuthContext, query: QueryRequest) -> QueryOut:
             limitations=validation.get("limitations", []),
             model_provider=query.model_provider,
             model_name=query.model_name,
+            model_status=(query.validation or {}).get("interpretation", {}).get("status"),
             prompt_version=query.prompt_version,
         )
 
@@ -215,6 +220,8 @@ def query_out(db: Session, auth: AuthContext, query: QueryRequest) -> QueryOut:
         result=result,
         provenance=provenance,
         clarification=clarification_out(clarification),
+        system=system,
+        answer_kind="system_information" if is_system_answer else ("metric_answer" if intent else None),
         error_code=query.error_code,
         error_message=query.error_message,
         correlation_id=query.correlation_id,

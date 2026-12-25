@@ -65,7 +65,8 @@ export const STATE_LABELS: Record<string, string> = {
   INTENT_READY: "Understanding the question",
   CLARIFICATION_REQUIRED: "Clarification needed",
   CLARIFICATION_RECEIVED: "Clarification received",
-  UNSUPPORTED: "Not supported",
+  UNSUPPORTED: "Unsupported",
+  NOT_SUPPORTED: "Not supported",
   DENIED: "Not permitted",
   PLAN_READY: "Building a plan",
   SQL_CANDIDATE: "Preparing the query",
@@ -86,6 +87,7 @@ export const STATE_LABELS: Record<string, string> = {
 export const TERMINAL_STATES = new Set([
   "DELIVERED",
   "UNSUPPORTED",
+  "NOT_SUPPORTED",
   "DENIED",
   "REJECTED",
   "FAILED",
@@ -101,6 +103,8 @@ export function decisionLabel(decision: string | null): string {
     case "AMBIGUOUS":
       return "Needs clarification";
     case "UNSUPPORTED":
+      return "Unsupported";
+    case "NOT_SUPPORTED":
       return "Not supported";
     case "DENIED":
       return "Not permitted";

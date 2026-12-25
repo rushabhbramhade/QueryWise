@@ -187,6 +187,7 @@ export interface Provenance {
   limitations: string[];
   model_provider: string | null;
   model_name: string | null;
+  model_status: string | null;
   prompt_version: string | null;
 }
 
@@ -198,6 +199,7 @@ export type QueryState =
   | "CLARIFICATION_REQUIRED"
   | "CLARIFICATION_RECEIVED"
   | "UNSUPPORTED"
+  | "NOT_SUPPORTED"
   | "DENIED"
   | "PLAN_READY"
   | "SQL_CANDIDATE"
@@ -214,17 +216,32 @@ export type QueryState =
   | "ANSWER_READY"
   | "DELIVERED";
 
+export interface SystemFact {
+  label: string;
+  value: string;
+}
+
+export interface SystemInfo {
+  kind: string;
+  title: string;
+  facts: SystemFact[];
+  items: string[];
+  items_label: string | null;
+}
+
 export interface QueryOut {
   id: string;
   conversation_id: string | null;
   question: string;
   state: QueryState;
-  decision: "CLEAR" | "AMBIGUOUS" | "UNSUPPORTED" | "DENIED" | null;
+  decision: "CLEAR" | "AMBIGUOUS" | "UNSUPPORTED" | "NOT_SUPPORTED" | "DENIED" | null;
   answer: string | null;
   intent: Intent | null;
   result: QueryResult | null;
   provenance: Provenance | null;
   clarification: Clarification | null;
+  system: SystemInfo | null;
+  answer_kind: "metric_answer" | "system_information" | null;
   error_code: string | null;
   error_message: string | null;
   correlation_id: string;

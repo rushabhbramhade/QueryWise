@@ -29,9 +29,13 @@ from ..models import (
 )
 from ..schemas import ClarificationAnswer
 from ..security import ROLE_PERMISSIONS, AuthContext
+from ..llm import LLMError, LLMUnavailable, build_provider
+from ..llm.registry import describe_configuration
+from . import nlu
 from .guard import validate_sql
-from .intent import detect_intent
+from .intent import detect_intent, detect_without_catalog
 from .planner import build_plan
+from .system_info import build_answer
 from .semantic import load_catalog, semantic_version
 from .summarize import (
     freshness_label,
@@ -107,6 +111,125 @@ def _assistant_message(db: Session, query: QueryRequest, content: str, payload: 
     )
 
 
+def _system_answer_text(payload) -> str:
+    def sentence(text: str) -> str:
+        text = text.strip()
+        return text if text.endswith((".", "!", "?")) else f"{text}."
+
+    parts = [sentence(payload.title)]
+    for fact in payload.facts:
+        parts.append(sentence(f"{fact.label}: {fact.value}"))
+    if payload.items:
+        shown = payload.items[:8]
+        more = len(payload.items) - len(shown)
+        listed = ", ".join(shown) + (f", and {more} more" if more > 0 else "")
+        parts.append(sentence(f"{payload.items_label or 'Details'}: {listed}"))
+    return " ".join(parts)
+
+
+def _answer_system_question(
+    db: Session, auth: AuthContext, query: QueryRequest, timings: dict[str, int], kind: str
+) -> None:
+    """Answer an application question from workspace state. No SQL, no source read."""
+    started = time.perf_counter()
+    payload = build_answer(db, query.tenant_id, kind)
+    timings["answer_ms"] = int((time.perf_counter() - started) * 1000)
+    query.intent = {"intent_type": "system_information", "question_type": kind, "system": payload.model_dump()}
+    query.model_provider = "deterministic"
+    query.model_name = "workspace-state-v1"
+    query.validation = {
+        "status": "passed",
+        "checks": [
+            {
+                "name": "no_sql_executed",
+                "passed": True,
+                "detail": "Answered from workspace configuration; the source database was not queried.",
+            }
+        ],
+        "limitations": [],
+    }
+    answer = _system_answer_text(payload)
+    _finish(db, query, "DELIVERED", answer, "CLEAR", timings)
+    _assistant_message(
+        db,
+        query,
+        answer,
+        {"kind": "system_information", "query_id": query.id, "question_type": kind},
+    )
+    audit.record(
+        db,
+        auth,
+        "query.system_information",
+        "query",
+        query.id,
+        detail={"question_type": kind},
+        correlation_id=query.correlation_id,
+    )
+    db.commit()
+
+
+async def _interpret_with_model(
+    question: str, catalog, timings: dict[str, int]
+) -> tuple[nlu.Proposal | None, dict[str, Any]]:
+    """Ask the configured provider for a catalog-validated proposal. Never raises."""
+    settings = get_settings()
+    record: dict[str, Any] = {
+        "status": "not_configured",
+        "provider": "deterministic",
+        "model": "rules-v1",
+        "config": describe_configuration(settings),
+    }
+    try:
+        provider = build_provider(settings)
+    except LLMUnavailable as exc:
+        logger.warning("interpretation provider misconfigured: %s", exc.detail or exc.message)
+        record.update(status="unavailable", error_code=exc.code)
+        return None, record
+    if provider is None:
+        return None, record
+
+    started = time.perf_counter()
+    try:
+        proposal, completion = await nlu.propose(
+            provider, question, catalog, max_tokens=settings.llm_max_tokens
+        )
+    except LLMError as exc:
+        logger.warning("interpretation failed code=%s detail=%s", exc.code, exc.detail)
+        record.update(status="failed", error_code=exc.code, error_message=exc.message)
+        timings["interpretation_ms"] = int((time.perf_counter() - started) * 1000)
+        return None, record
+
+    timings["interpretation_ms"] = int((time.perf_counter() - started) * 1000)
+    record.update(status="ok", provider=provider.name, model=completion.model)
+    return proposal, record
+
+
+def _clarification_for(
+    db: Session, query: QueryRequest, spec, timings: dict[str, int]
+) -> None:
+    clarification = Clarification(
+        tenant_id=query.tenant_id,
+        query_id=query.id,
+        prompt=spec.prompt,
+        reason=spec.reason,
+        options=[option.model_dump() for option in spec.options],
+        status="pending",
+    )
+    db.add(clarification)
+    query.state = "CLARIFICATION_REQUIRED"
+    query.answer = spec.reason
+    query.completed_at = None
+    query.latency_ms = timings
+    db.commit()
+    _assistant_message(
+        db,
+        query,
+        spec.prompt,
+        {"kind": "clarification", "query_id": query.id, "clarification_id": clarification.id},
+    )
+    db.commit()
+
+
 def start_query(
     db: Session,
     auth: AuthContext,
@@ -167,6 +290,10 @@ async def run_pipeline(query_id: str) -> None:
 
         source = _resolve_source(db, query.tenant_id, query.source_id)
         if source is None:
+            preflight = detect_without_catalog(query.question)
+            if preflight is not None and preflight.system_kind:
+                _answer_system_question(db, auth, query, timings, preflight.system_kind)
+                return
             query.state = "DENIED"
             query.decision = "DENIED"
             query.error_code = "SOURCE_NOT_AVAILABLE"
@@ -203,6 +330,13 @@ async def run_pipeline(query_id: str) -> None:
             return
         _touch(query, db, "CONTEXT_RETRIEVED", timings, "context_ms", context_started)
 
+        # Policy and workspace questions are decided before any catalog or SQL work so a
+        # denial never depends on catalog state, and a workspace answer never runs a query.
+        preflight = detect_without_catalog(query.question)
+        if preflight is not None and preflight.system_kind:
+            _answer_system_question(db, auth, query, timings, preflight.system_kind)
+            return
+
         intent_started = time.perf_counter()
         conversation_context = _conversation_context(db, query.conversation_id)
         resolved = dict(conversation_context.get("resolved", {}))
@@ -229,29 +363,12 @@ async def run_pipeline(query_id: str) -> None:
         query.semantic_version = semantic_version(db, query.tenant_id, source.id)
         timings["intent_ms"] = int((time.perf_counter() - intent_started) * 1000)
 
+        if outcome.system_kind:
+            _answer_system_question(db, auth, query, timings, outcome.system_kind)
+            return
+
         if outcome.decision == "AMBIGUOUS" and outcome.clarification:
-            spec = outcome.clarification
-            clarification = Clarification(
-                tenant_id=query.tenant_id,
-                query_id=query.id,
-                prompt=spec.prompt,
-                reason=spec.reason,
-                options=[option.model_dump() for option in spec.options],
-                status="pending",
-            )
-            db.add(clarification)
-            query.state = "CLARIFICATION_REQUIRED"
-            query.answer = spec.reason
-            query.completed_at = None
-            query.latency_ms = timings
-            db.commit()
-            _assistant_message(
-                db,
-                query,
-                spec.prompt,
-                {"kind": "clarification", "query_id": query.id, "clarification_id": clarification.id},
-            )
-            db.commit()
+            _clarification_for(db, query, outcome.clarification, timings)
             return
 
         if outcome.decision == "DENIED":
@@ -270,7 +387,67 @@ async def run_pipeline(query_id: str) -> None:
             db.commit()
             return
 
-        if outcome.decision == "UNSUPPORTED" or outcome.intent is None:
+        if outcome.decision == "NOT_SUPPORTED":
+            _finish(db, query, "NOT_SUPPORTED", outcome.message, "NOT_SUPPORTED", timings)
+            _assistant_message(
+                db, query, outcome.message, {"kind": "not_supported", "query_id": query.id}
+            )
+            audit.record(
+                db,
+                auth,
+                "query.not_supported",
+                "query",
+                query.id,
+                detail={"feature": outcome.unsupported_parts},
+                correlation_id=query.correlation_id,
+            )
+            db.commit()
+            return
+
+        intent = outcome.intent
+        interpretation: dict[str, Any] | None = None
+
+        # The rules engine could not map the wording. Ask the configured model for a
+        # catalog-validated proposal; it may only select approved metrics and dimensions.
+        if outcome.decision == "UNSUPPORTED" and "unmapped_question" in outcome.unsupported_parts:
+            proposal, interpretation = await _interpret_with_model(query.question, catalog, timings)
+            query.validation = {"interpretation": interpretation}
+            if proposal is not None:
+                query.model_provider = interpretation.get("provider")
+                query.model_name = interpretation.get("model")
+                if proposal.intent_type == "system_information" and proposal.question_type:
+                    _answer_system_question(db, auth, query, timings, proposal.question_type)
+                    return
+                if proposal.intent_type == "business_query":
+                    intent = nlu.proposal_to_intent(proposal, catalog)
+                    query.decision = "CLEAR"
+                elif proposal.intent_type == "ambiguous":
+                    _clarification_for(
+                        db, query, nlu.proposal_to_clarification(proposal, catalog), timings
+                    )
+                    return
+                elif proposal.intent_type == "not_supported":
+                    message = (
+                        "That capability is not available in this workspace yet. "
+                        "I can answer questions about approved metrics and explain how your data is connected."
+                    )
+                    _finish(db, query, "NOT_SUPPORTED", message, "NOT_SUPPORTED", timings)
+                    _assistant_message(
+                        db, query, message, {"kind": "not_supported", "query_id": query.id}
+                    )
+                    audit.record(
+                        db,
+                        auth,
+                        "query.not_supported",
+                        "query",
+                        query.id,
+                        detail={"source": "model", "reason": proposal.reason},
+                        correlation_id=query.correlation_id,
+                    )
+                    db.commit()
+                    return
+
+        if intent is None:
             _finish(db, query, "UNSUPPORTED", outcome.message, "UNSUPPORTED", timings)
             _assistant_message(db, query, outcome.message, {"kind": "unsupported", "query_id": query.id})
             audit.record(
@@ -279,13 +456,12 @@ async def run_pipeline(query_id: str) -> None:
                 "query.unsupported",
                 "query",
                 query.id,
-                detail={"reason": outcome.unsupported_parts},
+                detail={"reason": outcome.unsupported_parts, "interpretation": (interpretation or {}).get("status")},
                 correlation_id=query.correlation_id,
             )
             db.commit()
             return
 
-        intent = outcome.intent
         if inherited:
             if inherited.get("dimensions") and not intent.dimensions:
                 intent.dimensions = inherited["dimensions"]
@@ -336,7 +512,10 @@ async def run_pipeline(query_id: str) -> None:
         validation = validate_sql(
             plan.sql, metric.dialect, catalog.objects, settings.max_rows, settings.max_sql_bytes
         )
-        query.validation = validation.as_dict()
+        query.validation = {
+            **validation.as_dict(),
+            **({"interpretation": interpretation} if interpretation else {}),
+        }
         timings["validation_ms"] = int((time.perf_counter() - validation_started) * 1000)
         if not validation.ok:
             query.state = "REJECTED"
@@ -440,6 +619,7 @@ async def run_pipeline(query_id: str) -> None:
             **validation.as_dict(),
             "checks": validation.as_dict()["checks"] + checks,
             "limitations": limitations,
+            **({"interpretation": interpretation} if interpretation else {}),
         }
         query.state = "ANSWER_READY"
         _finish(db, query, "DELIVERED", answer, "CLEAR", timings)

@@ -22,6 +22,26 @@ PROXY_PID_FILE="$RUN_DIR/proxy.pid"
 
 mkdir -p "$RUN_DIR"
 
+_pids_for() {
+  # Match on the command line rather than trusting pid files: a detached server can
+  # outlive the shell that started it, and a stale server silently serves old code.
+  ps -eo pid,cmd 2>/dev/null | awk -v pattern="$1" 'index($0, pattern) && !/awk/ {print $1}'
+}
+
+_kill_pattern() {
+  local pattern="$1" pid
+  for pid in $(_pids_for "$pattern"); do
+    kill "$pid" 2>/dev/null
+  done
+  for _ in $(seq 1 20); do
+    [[ -z "$(_pids_for "$pattern")" ]] && return 0
+    sleep 0.25
+  done
+  for pid in $(_pids_for "$pattern"); do
+    kill -9 "$pid" 2>/dev/null
+  done
+}
+
 _stop_pid_file() {
   local file="$1"
   [[ -f "$file" ]] || return 0
@@ -46,6 +66,11 @@ start() {
   fi
   if [[ ! -f "$ROOT/frontend/dist/index.html" ]]; then
     echo "frontend/dist not built; run: cd frontend && npm run build" >&2
+  fi
+
+  if curl -sf -m 2 "http://127.0.0.1:$PORT/api/v1/health" > /dev/null; then
+    echo "port $PORT is still serving another process; refusing to start a second server" >&2
+    exit 1
   fi
 
   ( cd "$ROOT/backend" && setsid nohup "$PYTHON" -m uvicorn app.main:app \
@@ -77,6 +102,8 @@ start() {
 stop() {
   _stop_pid_file "$PROXY_PID_FILE"
   _stop_pid_file "$PID_FILE"
+  _kill_pattern "uvicorn app.main:app --host 0.0.0.0 --port $PORT"
+  [[ "$PROXY_PORT" != "0" ]] && _kill_pattern "tcp_forward.py --listen $PROXY_PORT"
 }
 
 status() {

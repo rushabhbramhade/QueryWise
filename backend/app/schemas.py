@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-Decision = Literal["CLEAR", "AMBIGUOUS", "UNSUPPORTED", "DENIED"]
+Decision = Literal["CLEAR", "AMBIGUOUS", "UNSUPPORTED", "NOT_SUPPORTED", "DENIED"]
 Role = Literal["owner", "admin", "analyst", "business_user"]
 QueryState = Literal[
     "RECEIVED",
@@ -15,6 +15,7 @@ QueryState = Literal[
     "CLARIFICATION_REQUIRED",
     "CLARIFICATION_RECEIVED",
     "UNSUPPORTED",
+    "NOT_SUPPORTED",
     "DENIED",
     "PLAN_READY",
     "SQL_CANDIDATE",
@@ -223,6 +224,21 @@ class Intent(BaseModel):
     clarification_status: Literal["not_required", "resolved", "pending"] = "not_required"
 
 
+class SystemFact(BaseModel):
+    label: str
+    value: str
+
+
+class SystemInfoOut(BaseModel):
+    """Answer payload for application/workspace questions. Never carries query results."""
+
+    kind: str
+    title: str
+    facts: list[SystemFact] = []
+    items: list[str] = []
+    items_label: str | None = None
+
+
 class ClarificationOption(BaseModel):
     id: str
     label: str
@@ -296,6 +312,7 @@ class ProvenanceOut(BaseModel):
     limitations: list[str] = []
     model_provider: str | None = None
     model_name: str | None = None
+    model_status: str | None = None
     prompt_version: str | None = None
 
 
@@ -310,6 +327,8 @@ class QueryOut(BaseModel):
     result: ResultOut | None = None
     provenance: ProvenanceOut | None = None
     clarification: ClarificationOut | None = None
+    system: SystemInfoOut | None = None
+    answer_kind: Literal["metric_answer", "system_information"] | None = None
     error_code: str | None = None
     error_message: str | None = None
     correlation_id: str

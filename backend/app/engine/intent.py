@@ -14,14 +14,105 @@ DEFAULT_PERIOD_DAYS = 90
 UNSUPPORTED_CONCEPTS: dict[str, str] = {
     "profit": "Profit needs cost of goods data, which is not connected. Net revenue is available instead.",
     "margin": "Margin needs cost data, which is not connected to this workspace.",
+    "cost": "Cost data is not connected, so profit and margin cannot be calculated.",
+    "expense": "Expense data is not connected to this workspace.",
     "churn": "Churn needs subscription history, which this source does not contain.",
+    "retention": "Retention needs cohort history, which this source does not contain.",
     "lifetime value": "Customer lifetime value needs a modelled horizon and cost data, which are not configured.",
     "ltv": "Customer lifetime value needs a modelled horizon and cost data, which are not configured.",
     "cac": "Customer acquisition cost needs marketing spend data, which is not connected.",
     "inventory": "Inventory levels are not part of this data source.",
     "stock level": "Inventory levels are not part of this data source.",
-    "forecast": "Forecasting is not supported. I can only report approved historical metrics.",
+    "conversion rate": "Conversion needs session and funnel data, which this source does not contain.",
+    "traffic": "Web traffic needs analytics data, which is not connected to this workspace.",
+    "nps": "Survey scores are not part of this data source.",
+    "satisfaction": "Survey scores are not part of this data source.",
 }
+
+# Functionality the application does not implement. Distinct from a missing metric: the
+# request is understood, it is simply outside what this workspace can do today.
+NOT_SUPPORTED_FEATURES: list[tuple[str, str]] = [
+    (
+        r"\b(forecast|predict|prediction|projection|project(ed)?\s+(next|future)|next\s+(year|quarter|month)'?s?\s+(revenue|sales))\b",
+        "Forecasting is not currently supported by this workspace. I can report historical values for approved metrics.",
+    ),
+    (
+        r"\b(alert|alerts|notify|notification|watch for|monitor (for|when))\b",
+        "Alerts and notifications are not currently supported. Ask the question again later and I will re-run it.",
+    ),
+    (
+        r"\b(schedule|scheduled|recurring|every (day|week|month)|email me|send me (an? )?(email|report)|slack)\b",
+        "Scheduled or emailed delivery is not currently supported. Saved questions can be re-run from Reports.",
+    ),
+    (
+        r"\b(create|build|make) (a |an )?(dashboard|chart pack|app)\b",
+        "Building dashboards is not currently supported. Answers include a chart and CSV export instead.",
+    ),
+    (
+        r"\b(excel|xlsx|google sheets|pdf export)\b",
+        "Only CSV export is supported today. Excel and PDF export are not available.",
+    ),
+    (
+        r"\b(train (a )?model|machine learning|anomaly detection|clustering|sentiment analysis)\b",
+        "Machine learning and advanced analytics are not currently supported by this workspace.",
+    ),
+]
+
+# Application questions. These are answered from workspace configuration, not the catalog.
+SYSTEM_QUESTION_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
+    (
+        "connection_status",
+        (
+            r"\bis\b[^?]*\b(database|data ?source|source|connection)\b[^?]*\b(connected|up|online|healthy|working)\b",
+            r"\b(connected|connection)\b[^?]*\b(status|healthy|working)\b",
+            r"\bare we connected\b",
+        ),
+    ),
+    (
+        "tables_information",
+        (
+            r"\b(what|which|list)\b[^?]*\b(tables|schemas)\b",
+            r"\b(tables|schemas)\b[^?]*\b(available|in scope|approved|can i (query|ask))\b",
+        ),
+    ),
+    (
+        "database_information",
+        (
+            r"\b(which|what)\b[^?]*\bdatabase\b",
+            r"\bdatabase\b[^?]*\b(are|is)\b[^?]*\b(you|querywise)\b",
+            r"\b(what|which)\b[^?]*\b(data ?source|connector)\b",
+            r"\b(are|is)\b[^?]*\b(data ?source|database)\b[^?]*\b(available|configured)\b",
+            r"\bconnection (details|info)\b",
+        ),
+    ),
+    (
+        "metrics_information",
+        (
+            r"\b(what|which|list|how many)\b[^?]*\bmetrics?\b",
+            r"\bmetrics?\b[^?]*\b(available|supported|configured|do you have|can i ask)\b",
+            r"\bwhat (can|should) i ask\b",
+            r"\bwhat (kinds?|types?) of questions\b",
+        ),
+    ),
+    (
+        "capabilities",
+        (
+            r"\bwhat can (you|querywise|this (tool|app|application)) do\b",
+            r"\bwhat do you do\b",
+            r"\bhow (do|does) (you|querywise|it) work\b",
+            r"\bwhat are you\b",
+            r"\bwhat is querywise\b",
+        ),
+    ),
+    (
+        "workspace_information",
+        (
+            r"\b(which|what) (workspace|tenant)\b",
+            r"\bhow many (users|members|people)\b",
+            r"\bwho (is|are) on (my|the) team\b",
+        ),
+    ),
+]
 
 # Objects that exist in the source but sit outside the approved scope.
 DENIED_TERMS: dict[str, str] = {
@@ -90,6 +181,7 @@ class IntentOutcome:
     message: str = ""
     unsupported_parts: list[str] = field(default_factory=list)
     assumptions: list[str] = field(default_factory=list)
+    system_kind: str | None = None
 
 
 def _normalize(text: str) -> str:
@@ -255,6 +347,45 @@ def _ranking_options(catalog: Catalog, dimension: str) -> list:
     return [metric for metric in catalog.metrics.values() if dimension in (metric.dimensions or {})]
 
 
+def detect_without_catalog(question: str) -> IntentOutcome | None:
+    """Policy and workspace checks that need no catalog, for sources that are missing."""
+    text = _normalize(question)
+    for pattern in UNSAFE_REQUEST_PATTERNS:
+        if re.search(pattern, text):
+            return IntentOutcome(
+                decision="DENIED",
+                message=(
+                    "QueryWise only runs read-only queries. Requests that change or delete data "
+                    "are refused. Ask a data administrator to make this change in the source system."
+                ),
+            )
+    for term, explanation in DENIED_TERMS.items():
+        if _contains_phrase(text, term):
+            return IntentOutcome(decision="DENIED", message=explanation)
+    kind = detect_system_question(text)
+    if kind:
+        return IntentOutcome(decision="CLEAR", system_kind=kind)
+    return None
+
+
+def detect_system_question(text: str) -> str | None:
+    """Return the workspace question kind, or None when this is not an application question."""
+    for kind, patterns in SYSTEM_QUESTION_PATTERNS:
+        for pattern in patterns:
+            if re.search(pattern, text):
+                return kind
+    return None
+
+
+def detect_capability_gap(text: str) -> tuple[str, str] | None:
+    """Return (feature, explanation) when the request asks for functionality we do not offer."""
+    for pattern, explanation in NOT_SUPPORTED_FEATURES:
+        match = re.search(pattern, text)
+        if match:
+            return match.group(0), explanation
+    return None
+
+
 def detect_intent(
     question: str,
     catalog: Catalog,
@@ -278,6 +409,19 @@ def detect_intent(
     for term, explanation in DENIED_TERMS.items():
         if _contains_phrase(text, term):
             return IntentOutcome(decision="DENIED", message=explanation)
+
+    capability_gap = detect_capability_gap(text)
+    if capability_gap:
+        feature, explanation = capability_gap
+        return IntentOutcome(
+            decision="NOT_SUPPORTED",
+            message=explanation,
+            unsupported_parts=[feature],
+        )
+
+    system_kind = detect_system_question(text)
+    if system_kind:
+        return IntentOutcome(decision="CLEAR", system_kind=system_kind, message="")
 
     matches = _metric_matches(text, catalog)
     chosen_metric = None
@@ -341,12 +485,15 @@ def detect_intent(
             if _contains_phrase(text, term):
                 return IntentOutcome(decision="UNSUPPORTED", message=explanation, unsupported_parts=[term])
 
-        suggestions = ", ".join(sorted(metric.business_name for metric in catalog.metrics.values())[:6])
+        suggestions = ", ".join(
+            sorted(metric.business_name.lower() for metric in catalog.metrics.values())[:4]
+        )
         return IntentOutcome(
             decision="UNSUPPORTED",
             message=(
-                "I could not map that question to an approved metric in this workspace. "
-                f"I can currently answer questions about: {suggestions}."
+                "That question does not match an approved metric in this workspace. "
+                f"Approved metrics include {suggestions}. "
+                "Ask what metrics are available to see the full list."
             ),
             unsupported_parts=["unmapped_question"],
         )
