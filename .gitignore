@@ -25,3 +25,6 @@ storage/
 frontend/tsconfig.tsbuildinfo
 *.db-shm
 *.db-wal
+
+# runtime state (logs, pid files)
+.run/

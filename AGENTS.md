@@ -17,7 +17,10 @@ Repository memory for QueryWise. Read this before changing code.
 ## Commands
 
 ```bash
-# backend
+# everything (API + built UI on :12000, mirrored on :12001)
+./scripts/serve.sh start|stop|status|logs
+
+# backend alone
 cd backend && .venv/bin/uvicorn app.main:app --port 8000
 cd backend && .venv/bin/python -m pytest -q
 cd backend && .venv/bin/ruff check app tests
@@ -26,6 +29,10 @@ cd backend && .venv/bin/ruff check app tests
 cd frontend && npm run dev
 cd frontend && npx tsc --noEmit && npm run build
 ```
+
+`.run/` holds pids and logs and is git-ignored. The preview forwards both 12000 and 12001,
+which is why `scripts/serve.sh` starts a TCP mirror; a bare uvicorn on one port leaves the
+other preview URL returning 502.
 
 The API serves `frontend/dist` when it exists, so a rebuild is enough to refresh the
 single-origin preview. Runtime data lives in `backend/var/` and is git-ignored; delete

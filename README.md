@@ -57,6 +57,24 @@ cd frontend && npm run build
 cd ../backend && .venv/bin/uvicorn app.main:app --port 8000   # serves frontend/dist
 ```
 
+### Running it
+
+```bash
+./scripts/serve.sh start      # API + built UI on :12000, mirrored on :12001
+./scripts/serve.sh status
+./scripts/serve.sh logs
+./scripts/serve.sh stop
+```
+
+The script detaches both processes, writes pids and logs to `.run/`, waits for
+`/api/v1/health`, and is safe to re-run. It exists because a preview environment usually
+forwards two ports to the same sandbox: the API binds the first and a small TCP forwarder
+(`scripts/tcp_forward.py`) mirrors it onto the second, so either preview URL works. Set
+`PORT` / `PROXY_PORT` to change them, or `PROXY_PORT=0` to skip the mirror.
+
+`npm run dev` is the alternative while editing the UI: it serves on `:5173` and proxies
+`/api` to `:8000`, so run the API on 8000 in that case.
+
 ### Configuration
 
 Both services ship working defaults, so no env file is needed locally. To override, copy
