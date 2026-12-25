@@ -3,6 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -37,8 +38,18 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 20.0
     prompt_version: str = "intent-v1"
 
-    frontend_dist: Path = REPO_DIR / "frontend" / "dist"
+    frontend_dist: Path | None = REPO_DIR / "frontend" / "dist"
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+    @field_validator("llm_api_key", mode="before")
+    @classmethod
+    def _blank_api_key_is_unset(cls, value: str | None) -> str | None:
+        return value or None
+
+    @field_validator("frontend_dist", mode="before")
+    @classmethod
+    def _blank_dist_disables_static(cls, value: str | Path | None) -> str | Path | None:
+        return value or None
 
     @property
     def is_sqlite_app_db(self) -> bool:

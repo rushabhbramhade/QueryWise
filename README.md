@@ -57,6 +57,54 @@ cd frontend && npm run build
 cd ../backend && .venv/bin/uvicorn app.main:app --port 8000   # serves frontend/dist
 ```
 
+### Configuration
+
+Both services ship working defaults, so no env file is needed locally. To override, copy
+the example files and edit them:
+
+```bash
+cp backend/.env.example backend/.env        # read when the API starts from backend/
+cp frontend/.env.example frontend/.env.local
+```
+
+**Backend** (`backend/app/config.py`). Unknown keys are ignored, so one file can serve
+several tools.
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `APP_NAME` | `QueryWise` | Product name used in API metadata |
+| `ENVIRONMENT` | `development` | Reported by `/api/v1/health` |
+| `DATABASE_URL` | `sqlite:///var/querywise.db` | Application database; use a PostgreSQL DSN when deployed |
+| `STORAGE_DIR` | `var/storage` | Uploaded files and generated artifacts |
+| `DEMO_SOURCE_PATH` | `var/demo/commerce.db` | Demo commerce database behind the seeded source |
+| `SECRET_KEY` | dev placeholder | Signs session tokens; **must** be replaced outside local development |
+| `SESSION_TTL_SECONDS` | `43200` | Session lifetime (12 hours) |
+| `ALLOW_DEV_LOGIN` | `true` | Password sign-in for seeded accounts; set `false` when an IdP owns auth |
+| `MAX_ROWS` | `500` | Row cap per query; truncation is labelled in answers |
+| `STATEMENT_TIMEOUT_MS` | `5000` | Per-statement timeout |
+| `MAX_SQL_BYTES` | `20000` | Reject generated SQL larger than this |
+| `LLM_API_KEY` | empty | Optional OpenAI-compatible key; empty keeps the deterministic engine |
+| `LLM_BASE_URL` | `https://api.openai.com/v1` | Provider base URL |
+| `LLM_MODEL` | `gpt-4o-mini` | Provider model |
+| `LLM_TIMEOUT_SECONDS` | `20` | Provider call timeout |
+| `PROMPT_VERSION` | `intent-v1` | Recorded on every query for traceability |
+| `FRONTEND_DIST` | `../frontend/dist` | Built UI served by the API; empty serves API only |
+| `CORS_ORIGINS` | `["http://localhost:5173","http://127.0.0.1:5173"]` | JSON array of allowed browser origins |
+
+Generate a production secret with:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+**Frontend** (`VITE_*` values are inlined at build time, so rebuild after changing them).
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `VITE_API_BASE_URL` | `/api/v1` | API base path or absolute URL when the UI is hosted separately |
+| `VITE_DEV_PORT` | `5173` | Dev server port |
+| `VITE_API_PROXY_TARGET` | `http://127.0.0.1:8000` | Where `npm run dev` proxies `/api` |
+
 ### Demo accounts
 
 Password for every seeded account: `demo-password`.

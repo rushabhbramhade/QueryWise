@@ -39,7 +39,7 @@ async def lifespan(_app: FastAPI):
 
 
 settings = get_settings()
-app = FastAPI(title="QueryWise API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title=f"{settings.app_name} API", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -95,7 +95,7 @@ for module in (
     app.include_router(module.router)
 
 
-if settings.frontend_dist.exists():
+if settings.frontend_dist and settings.frontend_dist.exists():
     assets = settings.frontend_dist / "assets"
     if assets.exists():
         app.mount("/assets", StaticFiles(directory=assets), name="assets")

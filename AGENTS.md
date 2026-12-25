@@ -44,6 +44,17 @@ single-origin preview. Runtime data lives in `backend/var/` and is git-ignored; 
   serializer changes.
 - Comments should explain non-obvious intent only; the docs above carry the rationale.
 
+## Configuration
+
+- Backend settings live in `backend/app/config.py` (pydantic-settings). Env keys are the
+  field names upper-cased; `.env` is read from the process working directory, so run uvicorn
+  from `backend/`. `backend/.env.example` documents every key and a test asserts it stays in
+  sync with `Settings.model_fields`.
+- Frontend keys are `VITE_*` only (`frontend/.env.example`): API base URL, dev port and dev
+  proxy target. They are inlined at build time.
+- Empty values for `LLM_API_KEY` and `FRONTEND_DIST` normalize to `None`; `FRONTEND_DIST`
+  unset means the API serves no UI.
+
 ## Gotchas
 
 - Seeding runs inside FastAPI startup. Use the `_run_async()` helper in `app/seed.py` rather

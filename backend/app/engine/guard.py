@@ -117,11 +117,12 @@ def validate_sql(
     dialect: str,
     allowed_objects: dict[str, DataObject],
     max_rows: int,
+    max_bytes: int = 20_000,
 ) -> ValidationResult:
     """Parse SQL and enforce read-only, allowlisted, bounded execution. Never trusts the generator."""
     checks: list[ValidationCheck] = []
 
-    if len(sql) > 20_000:
+    if len(sql.encode()) > max_bytes:
         return _fail(checks, "SQL_TOO_LARGE", "The generated query is too large to execute.")
     if "--" in sql or "/*" in sql:
         return _fail(checks, "SQL_COMMENT_BLOCKED", "SQL comments are not permitted in generated queries.")

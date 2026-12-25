@@ -14,7 +14,7 @@ import {
   type User,
 } from "./types";
 
-const BASE = "/api/v1";
+const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") || "/api/v1";
 const TOKEN_KEY = "qw_token";
 
 export function getToken(): string | null {

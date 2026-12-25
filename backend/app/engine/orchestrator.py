@@ -333,7 +333,9 @@ async def run_pipeline(query_id: str) -> None:
         _touch(query, db, "PLAN_READY", timings, "plan_ms", plan_started)
 
         validation_started = time.perf_counter()
-        validation = validate_sql(plan.sql, metric.dialect, catalog.objects, settings.max_rows)
+        validation = validate_sql(
+            plan.sql, metric.dialect, catalog.objects, settings.max_rows, settings.max_sql_bytes
+        )
         query.validation = validation.as_dict()
         timings["validation_ms"] = int((time.perf_counter() - validation_started) * 1000)
         if not validation.ok:

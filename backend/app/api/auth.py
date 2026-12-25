@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import select
 
 from .. import audit
+from ..config import get_settings
 from ..models import Tenant, User
 from ..schemas import LoginRequest, SessionOut, TenantOut, UserOut
 from ..security import ROLE_PERMISSIONS, Auth, Db, create_session_token, verify_password
@@ -18,6 +19,14 @@ MAX_FAILURES = 5
 
 @router.post("/login", response_model=SessionOut)
 def login(payload: LoginRequest, db: Db) -> SessionOut:
+    if not get_settings().allow_dev_login:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "PASSWORD_LOGIN_DISABLED",
+                "message": "Password sign-in is disabled in this environment. Use your identity provider.",
+            },
+        )
     email = payload.email.strip().lower()
     if _failed_logins.get(email, 0) >= MAX_FAILURES:
         raise HTTPException(
