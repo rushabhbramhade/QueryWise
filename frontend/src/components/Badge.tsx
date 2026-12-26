@@ -113,6 +113,28 @@ const STATE_TEXT: Record<string, string> = {
   RUNNING: "Running",
 };
 
+const ACTION_TONES: Record<string, string> = {
+  EXECUTED: "success",
+  PREVIEW: "warning",
+  CANCELLED: "neutral",
+  EXPIRED: "neutral",
+  FAILED: "failed",
+};
+
+const ACTION_TEXT: Record<string, string> = {
+  EXECUTED: "Change applied",
+  PREVIEW: "Waits for confirmation",
+  CANCELLED: "Discarded",
+  EXPIRED: "Preview expired",
+  FAILED: "Change failed",
+};
+
+/** A write shows the state of its action, because the query stays at "action required" forever. */
+export function ActionStatusBadge({ status, undone = false }: { status: string; undone?: boolean }) {
+  if (undone) return <Badge tone="live">Deleted, then restored</Badge>;
+  return <Badge tone={ACTION_TONES[status] ?? "neutral"}>{ACTION_TEXT[status] ?? status.toLowerCase()}</Badge>;
+}
+
 export function QueryStateBadge({ state }: { state: string }) {
   return <Badge tone={STATE_TONES[state] ?? "neutral"}>{stateLabel(state)}</Badge>;
 }

@@ -161,6 +161,106 @@ export interface QueryResult {
   duration_ms: number;
 }
 
+export interface RecordFilter {
+  column: string;
+  operator: string;
+  value: string;
+}
+
+export interface Records {
+  object_name: string;
+  object_label: string;
+  join_object: string | null;
+  filters: RecordFilter[];
+  group_by: string[];
+  limit: number;
+  is_aggregate: boolean;
+  explanation: string;
+}
+
+export interface ActionChange {
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
+export type ActionOperation = "create" | "update" | "delete";
+export type ActionStatus = "PREVIEW" | "EXECUTED" | "FAILED" | "CANCELLED" | "EXPIRED";
+
+export interface ActionInfo {
+  id: string;
+  source_id: string;
+  source_name: string;
+  object_name: string;
+  object_label: string;
+  operation: ActionOperation;
+  status: ActionStatus;
+  key: Record<string, unknown>;
+  changes: ActionChange[];
+  affected_rows: number;
+  verified: boolean | null;
+  warnings: string[];
+  error_code: string | null;
+  error_message: string | null;
+  requires_confirmation_text: string | null;
+  confirmation_token: string | null;
+  expires_at: string;
+  executed_at: string | null;
+  undone_at: string | null;
+  undo_available: boolean;
+  correlation_id: string;
+  created_at: string;
+}
+
+export interface DataTableColumn {
+  name: string;
+  label: string;
+  data_type: string;
+  nullable: boolean;
+  primary_key: boolean;
+  has_default: boolean;
+  sensitive: boolean;
+  description: string | null;
+}
+
+export interface DataTable {
+  name: string;
+  label: string;
+  kind: string;
+  row_estimate: number | null;
+  description: string | null;
+  primary_key: string | null;
+  writable_operations: string[];
+  columns: DataTableColumn[];
+}
+
+export interface DataTableRows {
+  object: string;
+  primary_key: string | null;
+  columns: string[];
+  labels: Record<string, string>;
+  rows: Record<string, unknown>[];
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export interface Report {
+  id: string;
+  query_id: string;
+  title: string;
+  description: string;
+  question: string;
+  answer: string | null;
+  answer_kind: string | null;
+  state: string;
+  source_name: string | null;
+  row_count: number | null;
+  owner_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Provenance {
   source_id: string;
   source_name: string;
@@ -184,6 +284,8 @@ export interface Provenance {
   correlation_id: string;
   sql: string | null;
   sql_redacted: boolean;
+  object_name: string | null;
+  object_label: string | null;
   limitations: string[];
   model_provider: string | null;
   model_name: string | null;
@@ -214,7 +316,18 @@ export type QueryState =
   | "CANCELLED"
   | "RESULT_VALIDATED"
   | "ANSWER_READY"
+  | "ACTION_REQUIRED"
   | "DELIVERED";
+
+export type AnswerKind =
+  | "metric_answer"
+  | "records"
+  | "aggregate"
+  | "relationship"
+  | "system_information"
+  | "help"
+  | "conversation"
+  | "action_preview";
 
 export interface SystemFact {
   label: string;
@@ -241,7 +354,9 @@ export interface QueryOut {
   provenance: Provenance | null;
   clarification: Clarification | null;
   system: SystemInfo | null;
-  answer_kind: "metric_answer" | "system_information" | null;
+  records: Records | null;
+  action: ActionInfo | null;
+  answer_kind: AnswerKind | null;
   error_code: string | null;
   error_message: string | null;
   correlation_id: string;
@@ -257,10 +372,13 @@ export interface QuerySummary {
   decision: string | null;
   source_name: string | null;
   metric_name: string | null;
+  answer_kind: AnswerKind | null;
   row_count: number | null;
   freshness_label: string | null;
   created_at: string;
   user_name: string | null;
+  action_status: string | null;
+  action_undone: boolean;
 }
 
 export interface Overview {

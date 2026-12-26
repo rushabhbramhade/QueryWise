@@ -3,7 +3,13 @@ import { useAuth } from "../AuthContext";
 import { api } from "../lib/api";
 import type { QueryOut, QuerySummary } from "../lib/types";
 import { formatDateTime } from "../lib/format";
-import { DecisionBadge, QueryStateBadge, decisionLabel, stateLabel } from "../components/Badge";
+import {
+  ActionStatusBadge,
+  DecisionBadge,
+  QueryStateBadge,
+  decisionLabel,
+  stateLabel,
+} from "../components/Badge";
 import { ResultView } from "../components/ResultView";
 import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
@@ -134,8 +140,12 @@ export function HistoryPage() {
                     <td>
                       <div className="row" style={{ gap: 6 }}>
                         <DecisionBadge decision={row.decision} />
-                        {decisionLabel(row.decision) !== stateLabel(row.state) && (
-                          <QueryStateBadge state={row.state} />
+                        {row.action_status ? (
+                          <ActionStatusBadge status={row.action_status} undone={row.action_undone} />
+                        ) : (
+                          decisionLabel(row.decision) !== stateLabel(row.state) && (
+                            <QueryStateBadge state={row.state} />
+                          )
                         )}
                       </div>
                     </td>

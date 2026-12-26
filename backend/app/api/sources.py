@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import shutil
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import select
 
 from .. import audit, jobs
+from ..config import get_settings
 from ..connectors.base import ConnectorError
 from ..connectors.registry import build_connector
+from ..demo_data import build_demo_database
 from ..engine.semantic import load_catalog
 from ..models import ColumnMetadata, DataObject, DataSource, Job, MetricDefinition
 from ..schemas import (
@@ -122,6 +126,7 @@ async def create_source(payload: SourceCreate, auth: Auth, db: Db) -> SourceOut:
                     data_type=column.data_type,
                     nullable=column.nullable,
                     is_primary_key=column.is_primary_key,
+                    has_default=column.has_default,
                     sensitivity=column.sensitivity,
                 )
             )
@@ -144,6 +149,8 @@ async def test_source(source_id: str, auth: Auth, db: Db) -> ConnectionTestOut:
     try:
         connector = build_connector(source)
         result = await connector.test_connection()
+        if result.ok:
+            source.capabilities = (await connector.get_capabilities()).as_dict()
     except ConnectorError as exc:
         result_ok, message, detail = False, exc.safe_message, {"category": exc.category}
     else:
@@ -240,6 +247,31 @@ def disconnect_source(source_id: str, auth: Auth, db: Db) -> SourceOut:
     for metric in db.execute(select(MetricDefinition).where(MetricDefinition.source_id == source.id)).scalars().all():
         metric.status = "retired"
     audit.record(db, auth, "source.disconnected", "source", source.id)
+    db.commit()
+    return source_out(db, source)
+
+
+@router.post("/sources/{source_id}/reset-demo", response_model=SourceOut)
+def reset_demo_source(source_id: str, auth: Auth, db: Db) -> SourceOut:
+    """Restore this workspace's demo sandbox from the generated dataset. Never touches other tenants."""
+    auth.require("manage_sources")
+    source = _get_source(db, auth, source_id)
+    if source.connector_type != "demo_commerce" or not (source.config or {}).get("sandbox"):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "NOT_A_SANDBOX",
+                "message": "Only the demo sandbox can be reset. Real sources are never overwritten.",
+            },
+        )
+    settings = get_settings()
+    target = Path(source.config["path"])
+    if not settings.demo_source_path.exists():
+        build_demo_database(settings.demo_source_path)
+    shutil.copyfile(settings.demo_source_path, target)
+    source.schema_version += 1
+    source.last_schema_refresh_at = datetime.now(UTC)
+    audit.record(db, auth, "source.demo_reset", "source", source.id, detail={"path_scope": "sandbox"})
     db.commit()
     return source_out(db, source)
 

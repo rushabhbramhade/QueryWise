@@ -90,7 +90,8 @@ Respond with a single JSON object using exactly these keys:
   "filters": [{"field": "filter name", "value": "allowed value"}],
   "time_range": "token or null",
   "limit": 10,
-  "question_type": "database_information|connection_status|tables_information|metrics_information|capabilities|workspace_information or null",
+  "question_type": "database_information|connection_status|tables_information|metrics_information"
+                   "|capabilities|workspace_information or null",
   "candidate_metrics": ["catalog metric key"],
   "clarification": "question to ask the user or null",
   "reason": "short reason for the classification"

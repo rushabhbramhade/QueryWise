@@ -5,7 +5,7 @@ import { api } from "../lib/api";
 import type { Overview } from "../lib/types";
 import { formatPercent, relativeTime } from "../lib/format";
 import { Composer } from "../components/Composer";
-import { FreshnessBadge, QueryStateBadge, StatusBadge } from "../components/Badge";
+import { ActionStatusBadge, FreshnessBadge, QueryStateBadge, StatusBadge } from "../components/Badge";
 import { DatabaseIcon, SparkIcon } from "../components/Icons";
 import { useToast } from "../components/Toast";
 
@@ -144,7 +144,11 @@ export function OverviewPage() {
                     <tr key={query.id}>
                       <td style={{ maxWidth: 320 }}>{query.question}</td>
                       <td>
-                        <QueryStateBadge state={query.state} />
+                        {query.action_status ? (
+                          <ActionStatusBadge status={query.action_status} undone={query.action_undone} />
+                        ) : (
+                          <QueryStateBadge state={query.state} />
+                        )}
                       </td>
                       <td className="muted">{query.metric_name ?? "—"}</td>
                       <td className="muted small">{query.freshness_label ?? "—"}</td>

@@ -52,6 +52,15 @@ export function DatabaseIcon(props: IconProps) {
   );
 }
 
+export function TableIcon(props: IconProps) {
+  return (
+    <svg {...base} {...props}>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M3 9.5h18M9.5 9.5V20" />
+    </svg>
+  );
+}
+
 export function ChartIcon(props: IconProps) {
   return (
     <svg {...base} {...props}>

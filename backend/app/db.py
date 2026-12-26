@@ -51,7 +51,30 @@ def session_scope() -> Iterator[Session]:
         db.close()
 
 
+# Additive migrations for installs created before a column existed. create_all() only
+# creates missing tables, so new nullable/defaulted columns need an explicit ALTER.
+_ADDITIVE_COLUMNS: dict[str, dict[str, str]] = {
+    "column_metadata": {"has_default": "BOOLEAN NOT NULL DEFAULT 0"},
+}
+
+
+def _apply_additive_migrations() -> None:
+    if not _settings.is_sqlite_app_db:
+        return
+    with engine.begin() as connection:
+        for table, columns in _ADDITIVE_COLUMNS.items():
+            existing = {
+                row[1] for row in connection.exec_driver_sql(f'PRAGMA table_info("{table}")').fetchall()
+            }
+            if not existing:
+                continue
+            for name, ddl in columns.items():
+                if name not in existing:
+                    connection.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {ddl}')
+
+
 def init_db() -> None:
     from . import models  # noqa: F401  (register mappers)
 
     Base.metadata.create_all(bind=engine)
+    _apply_additive_migrations()

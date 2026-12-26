@@ -27,6 +27,8 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "view_audit",
         "inspect_sql",
         "manage_team",
+        "write_data",
+        "delete_data",
     },
     "admin": {
         "query",
@@ -35,8 +37,10 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "manage_catalog",
         "view_audit",
         "inspect_sql",
+        "write_data",
+        "delete_data",
     },
-    "analyst": {"query", "export", "inspect_sql"},
+    "analyst": {"query", "export", "inspect_sql", "write_data"},
     "business_user": {"query"},
 }
 

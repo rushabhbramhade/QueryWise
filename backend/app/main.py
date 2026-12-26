@@ -10,17 +10,21 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import (
+    actions,
     audit_events,
     auth,
     catalog,
     conversations,
+    data,
     feedback,
     files,
     overview,
     queries,
+    reports,
     sources,
     team,
 )
+from .capabilities import reconcile_source_capabilities
 from .config import get_settings
 from .db import init_db, session_scope
 from .seed import seed_workspace
@@ -34,6 +38,7 @@ async def lifespan(_app: FastAPI):
     init_db()
     with session_scope() as db:
         seed_workspace(db)
+    await reconcile_source_capabilities()
     logger.info("QueryWise API ready")
     yield
 
@@ -82,15 +87,18 @@ def health() -> dict:
 
 for module in (
     auth,
+    actions,
     sources,
     catalog,
     queries,
     conversations,
+    data,
     feedback,
     audit_events,
     overview,
     files,
     team,
+    reports,
 ):
     app.include_router(module.router)
 

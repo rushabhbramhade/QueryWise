@@ -14,6 +14,8 @@ from .base import (
     ObjectInfo,
     QueryRequest,
     QueryResultData,
+    WriteRequest,
+    WriteResult,
     infer_sensitivity,
 )
 
@@ -24,9 +26,10 @@ class SQLiteConnector:
     connector_type = "sqlite"
     connector_version = "1.0"
 
-    def __init__(self, path: Path, connection_mode: str = "live_query"):
+    def __init__(self, path: Path, connection_mode: str = "live_query", writable: bool = False):
         self.path = Path(path)
         self.connection_mode = connection_mode
+        self.writable = writable
 
     def _connect(self) -> sqlite3.Connection:
         if not self.path.exists():
@@ -35,6 +38,16 @@ class SQLiteConnector:
         conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA query_only=ON")
+        return conn
+
+    def _connect_write(self) -> sqlite3.Connection:
+        if not self.writable:
+            raise ConnectorError(ErrorCategory.CAPABILITY_NOT_SUPPORTED, "this connection is read-only")
+        if not self.path.exists():
+            raise ConnectorError(ErrorCategory.SOURCE_UNAVAILABLE, "database file is missing")
+        conn = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
     async def test_connection(self) -> ConnectionTest:
@@ -64,7 +77,13 @@ class SQLiteConnector:
             connector_version=self.connector_version,
             dialect="sqlite",
             connection_modes=[self.connection_mode],
-            capabilities=["schema_discovery", "sql_query", "relationships", "cancel_query"],
+            capabilities=[
+                "schema_discovery",
+                "sql_query",
+                "relationships",
+                "cancel_query",
+                *(["insert", "update", "delete"] if self.writable else []),
+            ],
             supported_object_types=["table", "view"],
             freshness_semantics="live" if self.connection_mode == "live_query" else "uploaded_snapshot",
         )
@@ -84,6 +103,7 @@ class SQLiteConnector:
                         data_type=(col["type"] or "TEXT").upper(),
                         nullable=not col["notnull"],
                         is_primary_key=bool(col["pk"]),
+                        has_default=col["dflt_value"] is not None,
                         sensitivity=infer_sensitivity(col["name"]),
                     )
                     for col in conn.execute(f'PRAGMA table_info("{row["name"]}")').fetchall()
@@ -145,6 +165,36 @@ class SQLiteConnector:
                 raise ConnectorError(ErrorCategory.OBJECT_NOT_FOUND, "object missing at execution") from exc
             raise ConnectorError(ErrorCategory.QUERY_REJECTED, str(exc)) from exc
         except sqlite3.Error as exc:
+            raise ConnectorError(ErrorCategory.UNKNOWN_CONNECTOR_ERROR, str(exc)) from exc
+        finally:
+            conn.close()
+
+    async def execute_write(self, request: WriteRequest) -> WriteResult:
+        """Run one validated single-record write inside a transaction and commit it."""
+        started = time.perf_counter()
+        conn = self._connect_write()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute(request.sql, request.params)
+            affected = cursor.rowcount if cursor.rowcount is not None else 0
+            conn.execute("COMMIT")
+            return WriteResult(
+                affected_rows=max(affected, 0),
+                duration_ms=int((time.perf_counter() - started) * 1000),
+                last_row_id=cursor.lastrowid,
+            )
+        except sqlite3.IntegrityError as exc:
+            conn.execute("ROLLBACK")
+            message = str(exc).lower()
+            if "unique" in message or "primary key" in message:
+                raise ConnectorError(ErrorCategory.QUERY_REJECTED, "duplicate key") from exc
+            if "foreign key" in message:
+                raise ConnectorError(ErrorCategory.QUERY_REJECTED, "foreign key") from exc
+            if "not null" in message:
+                raise ConnectorError(ErrorCategory.QUERY_REJECTED, "not null") from exc
+            raise ConnectorError(ErrorCategory.QUERY_REJECTED, "constraint") from exc
+        except sqlite3.Error as exc:
+            conn.execute("ROLLBACK")
             raise ConnectorError(ErrorCategory.UNKNOWN_CONNECTOR_ERROR, str(exc)) from exc
         finally:
             conn.close()

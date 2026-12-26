@@ -38,6 +38,33 @@ def _clear_interpretation_cache():
     clear_cache()
 
 
+@pytest.fixture
+def db_session():
+    """A direct session for tests that must change catalog state and restore it."""
+    from app.db import SessionLocal
+
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@pytest.fixture
+def relationships_restored(db_session):
+    """Snapshot relationship approvals and restore them, so one test cannot leak into another."""
+    from app.models import Relationship
+
+    snapshot = {
+        relationship.id: relationship.approval_status
+        for relationship in db_session.query(Relationship).all()
+    }
+    yield db_session
+    for relationship in db_session.query(Relationship).all():
+        relationship.approval_status = snapshot.get(relationship.id, relationship.approval_status)
+    db_session.commit()
+
+
 @pytest.fixture(scope="session")
 def client():
     with TestClient(app) as test_client:

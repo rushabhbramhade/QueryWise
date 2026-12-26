@@ -113,11 +113,13 @@ def test_out_of_scope_data_is_denied(client, owner):
     assert payload["result"] is None
 
 
-def test_write_request_is_denied(client, owner):
+def test_bulk_write_request_is_denied(client, owner):
+    """Single-record edits go through the Action Engine; bulk changes are still refused."""
     payload = ask(client, owner, "Delete all cancelled orders")
     assert payload["state"] == "DENIED"
     assert payload["decision"] == "DENIED"
-    assert "read-only" in payload["answer"].lower()
+    assert "one record at a time" in payload["answer"].lower()
+    assert payload["result"] is None
 
 
 def test_clarification_cannot_be_answered_twice(client, owner):

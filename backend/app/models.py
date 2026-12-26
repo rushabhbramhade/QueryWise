@@ -106,6 +106,7 @@ class ColumnMetadata(Base, TimestampMixin):
     data_type: Mapped[str] = mapped_column(String(60))
     nullable: Mapped[bool] = mapped_column(Boolean, default=True)
     is_primary_key: Mapped[bool] = mapped_column(Boolean, default=False)
+    has_default: Mapped[bool] = mapped_column(Boolean, default=False)
     sensitivity: Mapped[str] = mapped_column(String(32), default="none")
     is_excluded: Mapped[bool] = mapped_column(Boolean, default=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -170,6 +171,17 @@ class GlossaryTerm(Base, TimestampMixin):
     owner: Mapped[str] = mapped_column(String(120), default="Data team")
     status: Mapped[str] = mapped_column(String(16), default="draft")
     version: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class SavedReport(Base, TimestampMixin):
+    __tablename__ = "saved_report"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenant.id", ondelete="CASCADE"), index=True)
+    query_id: Mapped[str] = mapped_column(ForeignKey("query_request.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(Text, default="")
+    user_id: Mapped[str] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
 
 
 class Conversation(Base, TimestampMixin):
@@ -252,6 +264,36 @@ class QueryExecution(Base, TimestampMixin):
     result_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     freshness: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ActionRequest(Base, TimestampMixin):
+    """A proposed data change. Nothing is written until the proposal is confirmed."""
+
+    __tablename__ = "action_request"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenant.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), index=True)
+    source_id: Mapped[str] = mapped_column(ForeignKey("data_source.id", ondelete="CASCADE"), index=True)
+    object_name: Mapped[str] = mapped_column(String(120))
+    operation: Mapped[str] = mapped_column(String(16))
+    key_field: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    key_value: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    before_state: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    after_state: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    preview: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(20), default="PREVIEW")
+    token_hash: Mapped[str] = mapped_column(String(64))
+    confirmation_phrase: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    affected_rows: Mapped[int] = mapped_column(Integer, default=0)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    error_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    correlation_id: Mapped[str] = mapped_column(String(32), default=_uuid)
 
 
 class Feedback(Base, TimestampMixin):

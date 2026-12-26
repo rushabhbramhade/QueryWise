@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import pytest
+from conftest import ask
 
 from app.engine import orchestrator
 from app.llm.base import Completion, LLMAuthError, LLMTimeout, LLMUnavailable
-from conftest import ask
 
 UNMAPPED = "How much did we take in during the last month?"
 

@@ -94,6 +94,7 @@ export const TERMINAL_STATES = new Set([
   "TIMED_OUT",
   "CANCELLED",
   "CLARIFICATION_REQUIRED",
+  "ACTION_REQUIRED",
 ]);
 
 export function decisionLabel(decision: string | null): string {

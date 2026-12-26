@@ -9,11 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models import DataObject, DataSource, MetricDefinition, User
+from ..models import DataObject, DataSource, MetricDefinition, Relationship, User
 from ..schemas import SystemFact, SystemInfoOut
 
 # Friendly names for connector types. Unknown connectors fall back to the dialect so a new
@@ -75,7 +75,144 @@ def _relative(moment: datetime | None) -> str:
     return f"{hours // 24} days ago"
 
 
-def build_answer(db: Session, tenant_id: str, kind: str) -> SystemInfoOut:
+def _object_detail(db: Session, tenant_id: str, source: DataSource, name: str) -> SystemInfoOut:
+    """Describe one approved object: its columns, keys and approved relationships."""
+    obj = (
+        db.execute(
+            select(DataObject).where(
+                DataObject.tenant_id == tenant_id,
+                DataObject.source_id == source.id,
+                func.lower(DataObject.name) == name.lower(),
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if obj is None:
+        return SystemInfoOut(
+            kind="table_schema",
+            title=f"{name} is not in the approved scope",
+            facts=[SystemFact(label="Data source", value=source.name)],
+            items=["Ask an administrator to approve the table in Data sources if you need it."],
+            items_label="Next step",
+        )
+
+    columns = [column for column in obj.columns if not column.is_excluded]
+    hidden = len(obj.columns) - len(columns)
+    items = []
+    for column in columns:
+        marker = " · primary key" if column.is_primary_key else ""
+        items.append(f"{column.name} — {column.data_type}{marker}")
+
+    relationships = db.execute(
+        select(Relationship).where(
+            Relationship.tenant_id == tenant_id,
+            Relationship.source_id == source.id,
+            Relationship.approval_status == "approved",
+            or_(
+                func.lower(Relationship.left_object) == obj.name.lower(),
+                func.lower(Relationship.right_object) == obj.name.lower(),
+            ),
+        )
+    ).scalars().all()
+    related = [
+        f"{rel.left_object}.{rel.left_column} → {rel.right_object}.{rel.right_column} "
+        f"({rel.cardinality.replace('_', ' ')})"
+        for rel in relationships
+    ]
+
+    facts = [
+        SystemFact(label="Table", value=obj.name),
+        SystemFact(label="Type", value=obj.kind),
+        SystemFact(
+            label="Rows (estimate)",
+            value=f"{obj.row_estimate:,}" if obj.row_estimate is not None else "unknown",
+        ),
+        SystemFact(label="Columns", value=str(len(columns))),
+    ]
+    if obj.description:
+        facts.append(SystemFact(label="Purpose", value=obj.description))
+    if hidden:
+        facts.append(SystemFact(label="Excluded columns", value=f"{hidden} hidden from answers"))
+    return SystemInfoOut(
+        kind="table_schema",
+        title=f"{obj.name} has {len(columns)} readable columns.",
+        facts=facts,
+        items=items + ([f"Relationship: {line}" for line in related] if related else []),
+        items_label="Columns and relationships",
+    )
+
+
+def _schema_overview(db: Session, tenant_id: str, source: DataSource) -> SystemInfoOut:
+    objects = (
+        db.execute(
+            select(DataObject).where(
+                DataObject.tenant_id == tenant_id,
+                DataObject.source_id == source.id,
+                DataObject.is_allowed.is_(True),
+            )
+            .order_by(DataObject.name)
+        )
+        .scalars()
+        .all()
+    )
+    relationships = db.execute(
+        select(Relationship).where(
+            Relationship.tenant_id == tenant_id,
+            Relationship.source_id == source.id,
+            Relationship.approval_status == "approved",
+        )
+    ).scalars().all()
+    items = [
+        f"{obj.name} — {len([column for column in obj.columns if not column.is_excluded])} columns, "
+        f"{obj.row_estimate:,} rows" if obj.row_estimate is not None
+        else f"{obj.name} — {len([column for column in obj.columns if not column.is_excluded])} columns"
+        for obj in objects
+    ]
+    return SystemInfoOut(
+        kind="schema_overview",
+        title=f"{source.name} exposes {len(objects)} approved tables and {len(relationships)} approved relationships.",
+        facts=[
+            SystemFact(label="Data source", value=f"{source.name} ({_source_label(source)})"),
+            SystemFact(label="Schema version", value=str(source.schema_version)),
+            SystemFact(label="Approved relationships", value=str(len(relationships))),
+        ],
+        items=items,
+        items_label="Tables",
+    )
+
+
+def _relationships_answer(db: Session, tenant_id: str, source: DataSource) -> SystemInfoOut:
+    relationships = db.execute(
+        select(Relationship).where(
+            Relationship.tenant_id == tenant_id,
+            Relationship.source_id == source.id,
+            Relationship.approval_status == "approved",
+        )
+    ).scalars().all()
+    if not relationships:
+        return SystemInfoOut(
+            kind="relationships_information",
+            title="No approved relationships are declared for this source.",
+            items=[
+                "Join questions need a declared relationship between two approved tables.",
+                "An administrator can add one in the semantic catalog.",
+            ],
+            items_label="Next step",
+        )
+    return SystemInfoOut(
+        kind="relationships_information",
+        title=f"{len(relationships)} relationships are approved for joins in {source.name}.",
+        items=[
+            f"{rel.left_object}.{rel.left_column} → {rel.right_object}.{rel.right_column} "
+            f"({rel.cardinality.replace('_', ' ')}, {rel.origin})"
+            for rel in relationships
+        ],
+        items_label="Approved relationships",
+    )
+
+
+def build_answer(db: Session, tenant_id: str, kind: str, object_name: str | None = None) -> SystemInfoOut:
     """Render one system-information answer for a tenant. Callers own authorization."""
     settings = get_settings()
     sources = (
@@ -98,13 +235,19 @@ def build_answer(db: Session, tenant_id: str, kind: str) -> SystemInfoOut:
                 ],
             )
         facts = [
-            SystemFact(label="Connected sources", value=f"{sum(1 for s in sources if s.status == 'connected')} of {len(sources)}"),
+            SystemFact(
+                label="Connected sources",
+                value=f"{sum(1 for s in sources if s.status == 'connected')} of {len(sources)}",
+            ),
         ]
         for source in sources:
             facts.append(
                 SystemFact(
                     label=source.name,
-                    value=f"{source.status.replace('_', ' ')} · {_source_label(source)} · tested {_relative(source.last_tested_at)}",
+                    value=(
+                        f"{source.status.replace('_', ' ')} · {_source_label(source)} "
+                        f"· tested {_relative(source.last_tested_at)}"
+                    ),
                 )
             )
         status = active.status if active else sources[0].status
@@ -173,6 +316,35 @@ def build_answer(db: Session, tenant_id: str, kind: str) -> SystemInfoOut:
             items_label="Approved metrics",
         )
 
+    if kind == "table_schema":
+        if active is None:
+            return SystemInfoOut(
+                kind=kind,
+                title="No data source is connected",
+                facts=[SystemFact(label="Data source", value="none connected")],
+            )
+        if not object_name:
+            return _schema_overview(db, tenant_id, active)
+        return _object_detail(db, tenant_id, active, object_name)
+
+    if kind == "schema_overview":
+        if active is None:
+            return SystemInfoOut(
+                kind=kind,
+                title="No data source is connected",
+                facts=[SystemFact(label="Data source", value="none connected")],
+            )
+        return _schema_overview(db, tenant_id, active)
+
+    if kind == "relationships_information":
+        if active is None:
+            return SystemInfoOut(
+                kind=kind,
+                title="No data source is connected",
+                facts=[SystemFact(label="Data source", value="none connected")],
+            )
+        return _relationships_answer(db, tenant_id, active)
+
     if kind == "workspace_information":
         members = db.execute(
             select(func.count()).select_from(User).where(User.tenant_id == tenant_id)
@@ -191,16 +363,20 @@ def build_answer(db: Session, tenant_id: str, kind: str) -> SystemInfoOut:
     # capabilities
     items = [
         "Answer questions about approved metrics using your connected source",
-        "Ask one clarifying question when a measure or definition is ambiguous",
-        "Show the metric definition, filters, freshness and policy checks behind each answer",
-        "Refuse write, out-of-scope and unsupported requests instead of guessing",
-        "Keep questions, answers and access events in an audit trail",
+        "Show records, filters, counts and sums over approved tables",
+        "Join tables only through approved relationships",
+        "Ask one clarifying question when a measure, table or definition is ambiguous",
+        "Show the definition, filters, freshness and policy checks behind each answer",
+        "Change single records through a preview and explicit confirmation, with an audit trail",
+        "Explain the workspace, the schema and how to use each feature",
+        "Refuse out-of-scope and unsupported requests instead of guessing",
     ]
     facts = [
-        SystemFact(label="Read-only", value="yes — data is never changed"),
+        SystemFact(label="Reads", value="bounded, parameterized, row-capped"),
+        SystemFact(label="Writes", value="single record, preview + confirmation, audited"),
         SystemFact(label="Row cap", value=f"{settings.max_rows} rows per query"),
         SystemFact(label="Statement timeout", value=f"{settings.statement_timeout_ms} ms"),
-        SystemFact(label="Interpretation", value="approved metrics only, no free-form SQL"),
+        SystemFact(label="Interpretation", value="approved metrics and tables, no free-form SQL"),
     ]
     if metric_names:
         facts.append(SystemFact(label="Approved metrics", value=str(len(metric_names))))

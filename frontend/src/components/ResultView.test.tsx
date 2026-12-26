@@ -15,6 +15,8 @@ const base: QueryOut = {
   provenance: null,
   clarification: null,
   system: null,
+  records: null,
+  action: null,
   answer_kind: null,
   error_code: null,
   error_message: null,
@@ -68,8 +70,8 @@ describe("ResultView", () => {
       answer: "Forecasting is not currently supported by this workspace.",
     });
     expect(screen.getByText(/does not exist yet, not a missing metric/i)).toBeInTheDocument();
-    // Shown twice on purpose: decision badge and alert heading.
-    expect(screen.getAllByText("Not supported")).toHaveLength(2);
+    // The badge already names the outcome, so the alert must not repeat the same words.
+    expect(screen.getAllByText("Not supported")).toHaveLength(1);
   });
 
   it("keeps policy refusals visually distinct", () => {

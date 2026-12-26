@@ -33,8 +33,10 @@ UNSUPPORTED_CONCEPTS: dict[str, str] = {
 # request is understood, it is simply outside what this workspace can do today.
 NOT_SUPPORTED_FEATURES: list[tuple[str, str]] = [
     (
-        r"\b(forecast|predict|prediction|projection|project(ed)?\s+(next|future)|next\s+(year|quarter|month)'?s?\s+(revenue|sales))\b",
-        "Forecasting is not currently supported by this workspace. I can report historical values for approved metrics.",
+        r"\b(forecast|predict|prediction|projection|project(ed)?\s+(next|future)"
+        r"|next\s+(year|quarter|month)'?s?\s+(revenue|sales))\b",
+        "Forecasting is not currently supported by this workspace. "
+        "I can report historical values for approved metrics.",
     ),
     (
         r"\b(alert|alerts|notify|notification|watch for|monitor (for|when))\b",
@@ -71,7 +73,7 @@ SYSTEM_QUESTION_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
     (
         "tables_information",
         (
-            r"\b(what|which|list)\b[^?]*\b(tables|schemas)\b",
+            r"\b(what|which|list|show|display)\b[^?]*\b(tables|schemas)\b",
             r"\b(tables|schemas)\b[^?]*\b(available|in scope|approved|can i (query|ask))\b",
         ),
     ),
@@ -182,6 +184,11 @@ class IntentOutcome:
     unsupported_parts: list[str] = field(default_factory=list)
     assumptions: list[str] = field(default_factory=list)
     system_kind: str | None = None
+    object_name: str | None = None
+    records: Any = None
+    help_key: str | None = None
+    action: Any = None
+    answer_kind: str | None = None
 
 
 def _normalize(text: str) -> str:
@@ -350,15 +357,9 @@ def _ranking_options(catalog: Catalog, dimension: str) -> list:
 def detect_without_catalog(question: str) -> IntentOutcome | None:
     """Policy and workspace checks that need no catalog, for sources that are missing."""
     text = _normalize(question)
-    for pattern in UNSAFE_REQUEST_PATTERNS:
-        if re.search(pattern, text):
-            return IntentOutcome(
-                decision="DENIED",
-                message=(
-                    "QueryWise only runs read-only queries. Requests that change or delete data "
-                    "are refused. Ask a data administrator to make this change in the source system."
-                ),
-            )
+    structure_message = detect_structure_change(text)
+    if structure_message:
+        return IntentOutcome(decision="DENIED", message=structure_message)
     for term, explanation in DENIED_TERMS.items():
         if _contains_phrase(text, term):
             return IntentOutcome(decision="DENIED", message=explanation)
@@ -377,6 +378,36 @@ def detect_system_question(text: str) -> str | None:
     return None
 
 
+ROW_CUES = re.compile(
+    r"\b(all|every|first|top|last|latest|\d{1,3}|records?|rows?|tuples?|entries|list|browse|display)\b"
+)
+MEASURE_CUES = re.compile(
+    r"\b(how many|count|number of|total|sum|average|avg|mean|revenue|sales|value|amount|rate|units|percentage|share)\b"
+)
+
+
+def _asks_for_rows(text: str, matched_phrase: str, catalog: Catalog) -> bool:
+    """True when a metric name match is really a request to see records.
+
+    "Show the first 5 orders" matches the Order count synonym "orders", but the user asked
+    for rows. Only a table-like phrase, a listing cue and no measure word qualifies.
+    """
+    if not matched_phrase:
+        return False
+    objects = {obj.name.lower() for obj in catalog.objects.values()}
+    singular = matched_phrase[:-1] if matched_phrase.endswith("s") else matched_phrase
+    if matched_phrase not in objects and singular not in objects:
+        return False
+    if MEASURE_CUES.search(text):
+        return False
+    if re.search(r"\b(show|list|display|browse|see|give me|find)\b", text) and ROW_CUES.search(text):
+        return True
+    return bool(
+        re.search(r"\b(show|list|display|find)\b", text)
+        and re.search(r"\b(pending|paid|cancelled|refunded|shipped)\b", text)
+    )
+
+
 def detect_capability_gap(text: str) -> tuple[str, str] | None:
     """Return (feature, explanation) when the request asks for functionality we do not offer."""
     for pattern, explanation in NOT_SUPPORTED_FEATURES:
@@ -386,6 +417,62 @@ def detect_capability_gap(text: str) -> tuple[str, str] | None:
     return None
 
 
+STRUCTURAL_WRITE = re.compile(
+    r"\b(create|drop|alter|truncate|grant|revoke|rename|update|delete|insert)\b[^?]*\b(table|schema|column|index|view|user|role|database)\b"
+)
+ADD_SCHEMA = re.compile(
+    r"\b(add|remove|drop|delete)\s+(?:a|an|the)?\s*(?:new\s+)?"
+    r"(column|constraint|index|table|view|schema|foreign key|primary key)\b"
+)
+STRUCTURAL_WRITE_MESSAGE = (
+    "QueryWise never changes database structure, users or permissions, and it does not run "
+    "free-form write SQL. It edits single records through an approved action flow: open Explore, "
+    "choose the table, then use New record, Edit or Delete."
+)
+OBJECT_RENAME = re.compile(
+    r"\b(?:rename|move|call)\s+(?:the\s+)?([a-z_][a-z_ ]{2,39}?)\s+"
+    r"(?:table\s+|view\s+|collection\s+)?(?:to|into|as)\s+[a-z0-9_]{2,40}\b"
+)
+OBJECT_RENAME_MESSAGE = (
+    "Renaming a table, view or column changes the database structure, and QueryWise only edits "
+    "records. An administrator can run the rename in the source database and refresh the schema "
+    "in Data sources. To change one record's name instead, name the record, for example "
+    "“rename customer 12 to Acme Ltd”. Nothing was changed."
+)
+RECORD_CUE = re.compile(r"\b(?:named|called|with name|name is|id)\b|\b[a-z_]+\s*#?\d{1,12}\b")
+
+
+def _renames_an_object(text: str, catalog: Catalog | None) -> bool:
+    """True when a rename targets a whole approved object, not one of its records."""
+    match = OBJECT_RENAME.search(text)
+    if match is None or RECORD_CUE.search(text):
+        return False
+    if catalog is None:
+        return True
+    target = match.group(1).strip()
+    names: set[str] = set()
+    for obj in catalog.objects.values():
+        name = obj.name.lower()
+        names.update({name, name.replace("_", " ")})
+        if name.endswith("s"):
+            names.add(name[:-1])
+    return target in names
+
+
+def detect_structure_change(text: str, catalog: Catalog | None = None) -> str | None:
+    """The refusal message when a request changes structure instead of data."""
+    if STRUCTURAL_WRITE.search(text) or ADD_SCHEMA.search(text):
+        return STRUCTURAL_WRITE_MESSAGE
+    if _renames_an_object(text, catalog):
+        return OBJECT_RENAME_MESSAGE
+    return None
+BULK_WRITE_MESSAGE = (
+    "QueryWise changes one record at a time by its identifier, so a bulk change like this is "
+    "refused. Name the record — for example “delete customer 12” or “change the segment of "
+    "customer 12 to enterprise” — or open Browse data to edit it there. Nothing was changed."
+)
+
+
 def detect_intent(
     question: str,
     catalog: Catalog,
@@ -393,22 +480,20 @@ def detect_intent(
     now: datetime | None = None,
 ) -> IntentOutcome:
     """Deterministic, catalog-grounded intent extraction and ambiguity detection."""
+    from . import explore_intent
+
     resolved = dict(resolved or {})
     text = _normalize(question)
 
-    for pattern in UNSAFE_REQUEST_PATTERNS:
-        if re.search(pattern, text):
-            return IntentOutcome(
-                decision="DENIED",
-                message=(
-                    "QueryWise only runs read-only queries. Requests that change or delete data "
-                    "are refused. Ask a data administrator to make this change in the source system."
-                ),
-            )
+    structure_message = detect_structure_change(text, catalog)
+    if structure_message:
+        return IntentOutcome(decision="DENIED", message=structure_message)
 
-    for term, explanation in DENIED_TERMS.items():
-        if _contains_phrase(text, term):
-            return IntentOutcome(decision="DENIED", message=explanation)
+    # "How do I ..." questions are about using the product, so they win over capability gaps
+    # that mention the same noun (for example "how do I import an Excel file").
+    help_outcome = explore_intent.detect_help_request(text)
+    if help_outcome is not None:
+        return help_outcome
 
     capability_gap = detect_capability_gap(text)
     if capability_gap:
@@ -419,9 +504,29 @@ def detect_intent(
             unsupported_parts=[feature],
         )
 
+    action = explore_intent.detect_action_request(question, text, catalog)
+    if action is not None:
+        draft = action.action
+        if (
+            draft is not None
+            and draft.operation in {"delete", "update"}
+            and not draft.key_value
+            and not draft.lookup
+        ):
+            return IntentOutcome(decision="DENIED", message=BULK_WRITE_MESSAGE)
+        return action
+
+    for term, explanation in DENIED_TERMS.items():
+        if _contains_phrase(text, term):
+            return IntentOutcome(decision="DENIED", message=explanation)
+
     system_kind = detect_system_question(text)
     if system_kind:
         return IntentOutcome(decision="CLEAR", system_kind=system_kind, message="")
+
+    relationship_outcome = explore_intent.detect_relationship_question(question, text, catalog)
+    if relationship_outcome is not None:
+        return relationship_outcome
 
     matches = _metric_matches(text, catalog)
     chosen_metric = None
@@ -448,8 +553,13 @@ def detect_intent(
                 message="Clarification required: competing metric definitions.",
             )
         chosen_metric = next(iter(candidates.values()))
+        if chosen_metric is not None and _asks_for_rows(text, matched_phrase, catalog):
+            chosen_metric = None
 
     if chosen_metric is None:
+        explicit_aggregate = bool(
+            re.search(r"\b(how many|count|number of|list|show all|show me all|first \d+)\b", text)
+        )
         dimension_hits = [
             key
             for key in ("product", "customer", "country", "channel", "category", "segment")
@@ -458,7 +568,7 @@ def detect_intent(
         ranking = any(_contains_phrase(text, word) for word in RANKING_WORDS)
         for dimension in dimension_hits:
             options = _ranking_options(catalog, dimension)
-            if len(options) > 1 and (ranking or " by " in f" {text} "):
+            if len(options) > 1 and (ranking or " by " in f" {text} ") and not explicit_aggregate:
                 return IntentOutcome(
                     decision="AMBIGUOUS",
                     clarification=ClarificationSpec(
@@ -484,6 +594,19 @@ def detect_intent(
         for term, explanation in UNSUPPORTED_CONCEPTS.items():
             if _contains_phrase(text, term):
                 return IntentOutcome(decision="UNSUPPORTED", message=explanation, unsupported_parts=[term])
+
+        conversation = explore_intent.detect_conversation(text)
+        if conversation:
+            return IntentOutcome(decision="CLEAR", message=conversation, answer_kind="conversation")
+        for detected in (
+            explore_intent.detect_help_request(text),
+            explore_intent.detect_schema_question(question, text, catalog),
+            explore_intent.detect_exploration(
+                question, text, catalog, resolved_object=resolved.get("object")
+            ),
+        ):
+            if detected is not None:
+                return detected
 
         suggestions = ", ".join(
             sorted(metric.business_name.lower() for metric in catalog.metrics.values())[:4]

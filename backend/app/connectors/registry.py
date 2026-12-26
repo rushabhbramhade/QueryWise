@@ -14,7 +14,11 @@ def build_connector(source: DataSource) -> Connector:
         path = source.config.get("path")
         if not path:
             raise ConnectorError(ErrorCategory.SOURCE_UNAVAILABLE, "source path is not configured")
-        return SQLiteConnector(Path(path), connection_mode=source.connection_mode)
+        return SQLiteConnector(
+            Path(path),
+            connection_mode=source.connection_mode,
+            writable=bool(source.config.get("allow_writes")),
+        )
     if source.connector_type == "postgres":
         password = SecretStore.get(source.secret_ref) if source.secret_ref else None
         if not password:

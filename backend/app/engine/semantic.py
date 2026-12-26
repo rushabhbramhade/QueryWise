@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import DataObject, DataSource, MetricDefinition
+from ..models import DataObject, DataSource, MetricDefinition, Relationship
 
 
 @dataclass(frozen=True)
@@ -15,6 +15,7 @@ class Catalog:
     source: DataSource
     metrics: dict[str, MetricDefinition]
     objects: dict[str, DataObject]
+    relationships: list[Relationship] = field(default_factory=list)
 
     def metric(self, key: str) -> MetricDefinition | None:
         return self.metrics.get(key)
@@ -53,10 +54,22 @@ def load_catalog(db: Session, tenant_id: str, source: DataSource) -> Catalog:
         .scalars()
         .all()
     )
+    relationships = (
+        db.execute(
+            select(Relationship).where(
+                Relationship.tenant_id == tenant_id,
+                Relationship.source_id == source.id,
+                Relationship.approval_status == "approved",
+            )
+        )
+        .scalars()
+        .all()
+    )
     return Catalog(
         source=source,
         metrics={metric.key: metric for metric in metrics},
         objects={obj.name.lower(): obj for obj in objects},
+        relationships=list(relationships),
     )
 
 

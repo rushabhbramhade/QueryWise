@@ -48,15 +48,18 @@ export function LoginPage() {
           <h1>Ask your business data. Get answers you can check.</h1>
           <p>
             QueryWise connects to approved data sources, resolves what a question means, asks one
-            clear question when it matters, then runs a bounded read-only query and shows the
-            evidence.
+            clear question when it matters, then answers with the evidence. Data changes are
+            previewed first and only applied when someone confirms them.
           </p>
           <div className="login-points">
             <span className="login-point">
               <CheckIcon /> Clarifies ambiguous metrics before any SQL runs
             </span>
             <span className="login-point">
-              <CheckIcon /> Read-only, allowlisted, row-capped execution
+              <CheckIcon /> Allowlisted, row-capped execution on approved tables only
+            </span>
+            <span className="login-point">
+              <CheckIcon /> Writes previewed, confirmed, verified and logged
             </span>
             <span className="login-point">
               <CheckIcon /> Source, metric version, filters and freshness on every answer

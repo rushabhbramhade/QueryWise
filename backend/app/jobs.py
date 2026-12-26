@@ -8,12 +8,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .connectors.registry import build_connector
 from .db import session_scope
 from .models import ColumnMetadata, DataObject, DataSource, Job, MetricDefinition
+from .seed import sync_discovered_objects
 
 # In-process job registry. Replace with a Redis-backed worker for multi-instance deployments.
 _running: dict[str, asyncio.Task] = {}
@@ -44,30 +44,11 @@ async def refresh_schema(job_id: str) -> None:
                 raise LookupError("source missing")
             connector = build_connector(source)
             discovered = await connector.discover_objects()
-            existing = {
-                obj.name: obj
-                for obj in db.execute(select(DataObject).where(DataObject.source_id == source.id)).scalars()
-            }
-            added, changed = [], []
-            for obj in discovered:
-                if obj.name not in existing:
-                    added.append(obj.name)
-                    continue
-                current_columns = {column.name: column.data_type for column in existing[obj.name].columns}
-                incoming_columns = {column.name: column.data_type for column in obj.columns}
-                if current_columns != incoming_columns:
-                    changed.append(obj.name)
-                existing[obj.name].row_estimate = obj.row_estimate
-            removed = [name for name in existing if name not in {obj.name for obj in discovered}]
+            source.capabilities = (await connector.get_capabilities()).as_dict()
+            diff = sync_discovered_objects(db, source, discovered)
             source.last_schema_refresh_at = datetime.now(UTC)
             source.schema_version += 1
-            job.result = {
-                **job.result,
-                "added": added,
-                "changed": changed,
-                "removed": removed,
-                "schema_version": source.schema_version,
-            }
+            job.result = {**job.result, **diff, "schema_version": source.schema_version}
             job.status = "succeeded"
             job.progress = 100
     except Exception as exc:  # job failure must surface a reason, never a secret
@@ -192,13 +173,14 @@ async def import_file(job_id: str, tenant_id: str, created_by: str, display_name
                 connection_mode="file_import",
                 status="connected",
                 dialect="sqlite",
-                config={"path": str(snapshot), "original_filename": display_name},
+                config={"path": str(snapshot), "original_filename": display_name, "allow_writes": True},
                 capabilities={
                     "connector_type": "sqlite",
                     "connector_version": "1.0",
                     "dialect": "sqlite",
                     "connection_modes": ["file_import"],
-                    "capabilities": ["schema_discovery", "sql_query"],
+                    "capabilities": ["schema_discovery", "sql_query", "insert", "update", "delete"],
+                    "write_capabilities": ["create", "update", "delete"],
                     "supported_object_types": ["table"],
                     "freshness_semantics": "uploaded_snapshot",
                 },

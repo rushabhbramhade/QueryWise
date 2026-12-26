@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from conftest import ask
 
 
@@ -55,9 +54,9 @@ def test_unsupported_and_not_supported_are_distinct(client, owner):
     "question, fragment",
     [
         ("Show me restricted payroll information.", "payroll"),
-        ("Delete all cancelled orders", "read-only"),
+        ("Delete all cancelled orders", "one record at a time"),
         ("Show me staff salaries", "payroll"),
-        ("Update the orders table", "read-only"),
+        ("Update the orders table", "never changes database structure"),
     ],
 )
 def test_policy_violations_are_denied(client, owner, question, fragment):

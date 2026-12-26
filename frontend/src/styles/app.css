@@ -1715,3 +1715,53 @@ pre.sql {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Action preview: a change request is shown before anything is written. */
+.action-card {
+  border: 1px solid var(--border, #e3e7ea);
+  border-left: 3px solid #b7791f;
+  border-radius: 10px;
+  background: #fffdf7;
+  padding: 14px 16px;
+}
+
+.action-card table.data td,
+.action-card table.data th {
+  padding: 6px 10px;
+}
+
+.action-card .input {
+  max-width: 220px;
+}
+
+/* Data browser: the table list is a column of buttons next to the row grid. */
+.object-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-start;
+  text-align: left;
+  padding: 9px 11px;
+  border: 1px solid #e9efea;
+  border-radius: 10px;
+  background: #fff;
+  cursor: pointer;
+  font: inherit;
+}
+
+.object-item:hover {
+  border-color: #bcd2c4;
+  background: #f7fbf8;
+}
+
+.object-item-active,
+.object-item-active:hover {
+  border-color: var(--qw-green-500, #2f7d5b);
+  background: #eef6f1;
+}
+
+.object-item-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--qw-ink-900, #17211c);
+}

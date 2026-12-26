@@ -30,6 +30,7 @@ QueryState = Literal[
     "CANCELLED",
     "RESULT_VALIDATED",
     "ANSWER_READY",
+    "ACTION_REQUIRED",
     "DELIVERED",
 ]
 
@@ -190,6 +191,66 @@ class MetricCreate(BaseModel):
     owner: str = Field(min_length=2, max_length=120)
 
 
+class MetricUpdate(BaseModel):
+    business_name: str | None = Field(default=None, min_length=2, max_length=120)
+    description: str | None = Field(default=None, min_length=5, max_length=1000)
+    owner: str | None = Field(default=None, min_length=2, max_length=120)
+    unit: Literal["currency", "number", "text"] | None = None
+    synonyms: list[str] | None = None
+
+
+class GlossaryCreate(BaseModel):
+    term: str = Field(min_length=2, max_length=120)
+    synonyms: list[str] = []
+    description: str = Field(min_length=5, max_length=1000)
+    metric_key: str | None = Field(default=None, max_length=80)
+    owner: str = Field(default="Data team", min_length=2, max_length=120)
+
+
+class GlossaryUpdate(BaseModel):
+    term: str | None = Field(default=None, min_length=2, max_length=120)
+    synonyms: list[str] | None = None
+    description: str | None = Field(default=None, min_length=5, max_length=1000)
+    metric_key: str | None = Field(default=None, max_length=80)
+    owner: str | None = Field(default=None, min_length=2, max_length=120)
+
+
+class RelationshipCreate(BaseModel):
+    source_id: str
+    left_object: str = Field(min_length=1, max_length=120)
+    left_column: str = Field(min_length=1, max_length=120)
+    right_object: str = Field(min_length=1, max_length=120)
+    right_column: str = Field(min_length=1, max_length=120)
+    cardinality: Literal["one_to_one", "one_to_many", "many_to_one", "many_to_many"] = "many_to_one"
+
+
+class ReportCreate(BaseModel):
+    query_id: str
+    title: str = Field(min_length=2, max_length=160)
+    description: str = Field(default="", max_length=1000)
+
+
+class ReportUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=160)
+    description: str | None = Field(default=None, max_length=1000)
+
+
+class ReportOut(BaseModel):
+    id: str
+    query_id: str
+    title: str
+    description: str
+    question: str
+    answer: str | None
+    answer_kind: str | None
+    state: str
+    source_name: str | None
+    row_count: int | None
+    owner_name: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
 class StatusUpdate(BaseModel):
     status: Literal["draft", "approved", "retired"]
 
@@ -286,6 +347,20 @@ class ResultOut(BaseModel):
     duration_ms: int = 0
 
 
+class RecordsOut(BaseModel):
+    """Describes a record or aggregate answer so the UI can state source, table and limits."""
+
+    object_name: str
+    object_label: str
+    is_aggregate: bool = False
+    limit: int = 0
+    offset: int = 0
+    filters: list[dict[str, Any]] = []
+    group_by: list[str] = []
+    join_object: str | None = None
+    join_label: str | None = None
+
+
 class ProvenanceOut(BaseModel):
     source_id: str
     source_name: str
@@ -293,12 +368,14 @@ class ProvenanceOut(BaseModel):
     freshness_label: str
     freshness_watermark: datetime | None = None
     schema_version: int
-    metric_key: str
-    metric_name: str
-    metric_unit: str
-    metric_version: int
-    metric_owner: str
-    metric_definition: str
+    metric_key: str = ""
+    metric_name: str = ""
+    metric_unit: str = "number"
+    metric_version: int = 1
+    metric_owner: str = ""
+    metric_definition: str = ""
+    object_name: str | None = None
+    object_label: str | None = None
     filters: dict[str, Any] = {}
     time_range: TimeRange | None = None
     dimensions: list[str] = []
@@ -316,6 +393,87 @@ class ProvenanceOut(BaseModel):
     prompt_version: str | None = None
 
 
+class ActionChange(BaseModel):
+    field: str
+    before: Any = None
+    after: Any = None
+
+
+class ActionOut(BaseModel):
+    """One previewed or executed data change. `confirmation_token` is returned only once."""
+
+    id: str
+    source_id: str
+    source_name: str = ""
+    object_name: str
+    object_label: str
+    operation: Literal["create", "update", "delete"]
+    status: str
+    key: dict[str, Any] = {}
+    changes: list[ActionChange] = []
+    warnings: list[str] = []
+    requires_confirmation_text: str | None = None
+    confirmation_token: str | None = None
+    expires_at: datetime | None = None
+    executed_at: datetime | None = None
+    undone_at: datetime | None = None
+    undo_available: bool = False
+    affected_rows: int = 0
+    verified: bool | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    correlation_id: str
+    created_at: datetime
+
+
+class DataColumnOut(BaseModel):
+    name: str
+    label: str
+    data_type: str
+    nullable: bool
+    primary_key: bool
+    has_default: bool
+    sensitive: bool
+    description: str | None = None
+
+
+class DataObjectOut(BaseModel):
+    name: str
+    label: str
+    kind: str
+    row_estimate: int | None
+    description: str | None = None
+    primary_key: str | None
+    writable_operations: list[str] = []
+    columns: list[DataColumnOut] = []
+
+
+class DataRowsOut(BaseModel):
+    object: str
+    primary_key: str | None
+    columns: list[str]
+    labels: dict[str, str]
+    rows: list[dict[str, Any]]
+    limit: int
+    offset: int
+    has_more: bool
+
+
+class ActionPreviewIn(BaseModel):
+    source_id: str | None = None
+    object: str = Field(min_length=1, max_length=120)
+    operation: Literal["create", "update", "delete"]
+    key: dict[str, Any] | None = None
+    values: dict[str, Any] | None = None
+
+
+class ActionConfirmIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=8, max_length=200)
+    confirm_text: str | None = Field(default=None, max_length=40)
+
+
 class QueryOut(BaseModel):
     id: str
     conversation_id: str | None
@@ -328,7 +486,19 @@ class QueryOut(BaseModel):
     provenance: ProvenanceOut | None = None
     clarification: ClarificationOut | None = None
     system: SystemInfoOut | None = None
-    answer_kind: Literal["metric_answer", "system_information"] | None = None
+    records: RecordsOut | None = None
+    action: ActionOut | None = None
+    answer_kind: Literal[
+        "metric_answer",
+        "system_information",
+        "records",
+        "aggregate",
+        "relationship",
+        "help",
+        "conversation",
+        "action_preview",
+        "action_result",
+    ] | None = None
     error_code: str | None = None
     error_message: str | None = None
     correlation_id: str
@@ -344,10 +514,13 @@ class QuerySummary(BaseModel):
     decision: str | None
     source_name: str | None
     metric_name: str | None
+    answer_kind: str | None = None
     row_count: int | None
     freshness_label: str | None
     created_at: datetime
     user_name: str | None
+    action_status: str | None = None
+    action_undone: bool = False
 
 
 class FeedbackIn(BaseModel):

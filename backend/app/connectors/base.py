@@ -67,6 +67,7 @@ class ColumnInfo:
     nullable: bool = True
     is_primary_key: bool = False
     sensitivity: str = "none"
+    has_default: bool = False
 
 
 @dataclass
@@ -103,6 +104,15 @@ class ConnectorCapabilities:
             "dialect": self.dialect,
             "connection_modes": self.connection_modes,
             "capabilities": self.capabilities,
+            "write_capabilities": [
+                operation
+                for operation, capability in (
+                    ("create", "insert"),
+                    ("update", "update"),
+                    ("delete", "delete"),
+                )
+                if capability in self.capabilities
+            ],
             "supported_object_types": self.supported_object_types,
             "freshness_semantics": self.freshness_semantics,
         }
@@ -125,11 +135,26 @@ class QueryResultData:
     duration_ms: int
 
 
+@dataclass
+class WriteRequest:
+    sql: str
+    params: dict[str, Any]
+    timeout_ms: int
+
+
+@dataclass
+class WriteResult:
+    affected_rows: int
+    duration_ms: int
+    last_row_id: int | None = None
+
+
 class Connector(Protocol):
     async def test_connection(self) -> ConnectionTest: ...
     async def get_capabilities(self) -> ConnectorCapabilities: ...
     async def discover_objects(self) -> list[ObjectInfo]: ...
     async def execute_query(self, request: QueryRequest) -> QueryResultData: ...
+    async def execute_write(self, request: WriteRequest) -> WriteResult: ...
 
 
 SENSITIVE_HINTS = {

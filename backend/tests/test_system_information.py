@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from conftest import ask
 
 SECRET_MARKERS = ("nvapi-", "password", "secret_key", "postgres://", "postgresql://", "sqlite:///")
@@ -56,7 +55,11 @@ def test_capability_question_explains_the_product(client, owner):
     body = ask(client, owner, "What can QueryWise do?")
 
     assert body["system"]["kind"] == "capabilities"
-    assert "read-only" in body["answer"].lower()
+    answer = body["answer"].lower()
+    # The description must match the shipped behaviour: bounded reads, confirmed writes,
+    # no claim of answering anything and everything.
+    assert "preview" in answer and "confirmation" in answer
+    assert "any question" not in answer
     assert body["system"]["items"]
 
 

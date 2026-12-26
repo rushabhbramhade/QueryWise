@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -295,9 +297,19 @@ def seed_workspace(db: Session) -> None:
     db.commit()
 
 
+def demo_source_path(tenant: Tenant) -> Path:
+    """Each workspace gets its own copy of the demo database, so sandbox edits stay isolated."""
+    settings = get_settings()
+    return settings.demo_source_path.parent / f"commerce-{tenant.slug}.db"
+
+
 def provision_demo_source(db: Session, tenant: Tenant, name: str = "Commerce database") -> DataSource:
     """Create a demo commerce source with discovered objects and the approved metric set."""
     settings = get_settings()
+    path = demo_source_path(tenant)
+    if not path.exists():
+        build_demo_database(settings.demo_source_path)
+        shutil.copyfile(settings.demo_source_path, path)
     source = DataSource(
         tenant_id=tenant.id,
         name=name,
@@ -305,13 +317,22 @@ def provision_demo_source(db: Session, tenant: Tenant, name: str = "Commerce dat
         connection_mode="live_query",
         status="connected",
         dialect="sqlite",
-        config={"path": str(settings.demo_source_path)},
+        config={"path": str(path), "allow_writes": True, "sandbox": True},
         capabilities={
             "connector_type": "sqlite",
             "connector_version": "1.0",
             "dialect": "sqlite",
             "connection_modes": ["live_query"],
-            "capabilities": ["schema_discovery", "sql_query", "relationships", "cancel_query"],
+            "capabilities": [
+                "schema_discovery",
+                "sql_query",
+                "relationships",
+                "cancel_query",
+                "insert",
+                "update",
+                "delete",
+            ],
+            "write_capabilities": ["create", "update", "delete"],
             "supported_object_types": ["table", "view"],
             "freshness_semantics": "live",
         },
@@ -324,7 +345,7 @@ def provision_demo_source(db: Session, tenant: Tenant, name: str = "Commerce dat
     db.add(source)
     db.flush()
 
-    connector = SQLiteConnector(settings.demo_source_path, connection_mode="live_query")
+    connector = SQLiteConnector(path, connection_mode="live_query")
     discovered = _run_async(connector.discover_objects())
     allowed_objects = {"order_revenue", "customers", "orders", "order_items", "products", "refunds"}
 
@@ -350,6 +371,7 @@ def provision_demo_source(db: Session, tenant: Tenant, name: str = "Commerce dat
                     data_type=column.data_type,
                     nullable=column.nullable,
                     is_primary_key=column.is_primary_key,
+                    has_default=column.has_default,
                     sensitivity=column.sensitivity,
                     is_excluded=column.name == "email",
                     description=None,
@@ -436,3 +458,73 @@ if __name__ == "__main__":  # pragma: no cover - CLI helper
     with session_scope() as session:
         seed_workspace(session)
     print("Seeded demo workspace. Sign in as ada@acme.test / demo-password")
+
+
+def sync_discovered_objects(db: Session, source: DataSource, discovered) -> dict[str, list[str]]:
+    """Bring stored objects and columns in line with a fresh discovery.
+
+    Nullability and column defaults change when the source schema changes, and a stale copy
+    makes the action engine demand values the database fills itself. Returns what changed so a
+    job can report it.
+    """
+    existing = {
+        obj.name: obj
+        for obj in db.execute(select(DataObject).where(DataObject.source_id == source.id)).scalars()
+    }
+    added: list[str] = []
+    changed: list[str] = []
+    for info in discovered:
+        current = existing.get(info.name)
+        if current is None:
+            added.append(info.name)
+            data_object = DataObject(
+                tenant_id=source.tenant_id,
+                source_id=source.id,
+                schema_name=info.schema_name,
+                name=info.name,
+                kind=info.kind,
+                row_estimate=info.row_estimate,
+                is_allowed=False,
+            )
+            db.add(data_object)
+            db.flush()
+            for column in info.columns:
+                db.add(
+                    ColumnMetadata(
+                        tenant_id=source.tenant_id,
+                        object_id=data_object.id,
+                        name=column.name,
+                        data_type=column.data_type,
+                        nullable=column.nullable,
+                        is_primary_key=column.is_primary_key,
+                        has_default=column.has_default,
+                        sensitivity=column.sensitivity,
+                        is_excluded=column.name == "email",
+                    )
+                )
+            continue
+
+        current.row_estimate = info.row_estimate
+        columns = {column.name: column for column in current.columns}
+        incoming = {column.name for column in info.columns}
+        if set(columns) != incoming:
+            changed.append(info.name)
+        for column in info.columns:
+            stored = columns.get(column.name)
+            if stored is None:
+                continue
+            if (
+                stored.data_type != column.data_type
+                or stored.nullable != column.nullable
+                or stored.has_default != column.has_default
+                or stored.is_primary_key != column.is_primary_key
+            ):
+                if info.name not in changed:
+                    changed.append(info.name)
+                stored.data_type = column.data_type
+                stored.nullable = column.nullable
+                stored.has_default = column.has_default
+                stored.is_primary_key = column.is_primary_key
+    removed = [name for name in existing if name not in {info.name for info in discovered}]
+    db.flush()
+    return {"added": added, "changed": changed, "removed": removed}

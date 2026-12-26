@@ -1,14 +1,18 @@
 import {
   ApiError,
+  type ActionInfo,
   type AuditEvent,
   type Catalog,
   type Conversation,
   type ConversationSummary,
   type DataObject,
+  type DataTable,
+  type DataTableRows,
   type Job,
   type Overview,
   type QueryOut,
   type QuerySummary,
+  type Report,
   type Session,
   type Source,
   type User,
@@ -89,20 +93,39 @@ export const api = {
   catalog: (sourceId?: string) =>
     request<Catalog>(`/semantic-models${sourceId ? `?source_id=${sourceId}` : ""}`),
   setMetricStatus: (id: string, status: string) =>
+    request(`/semantic-models/metrics/${id}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
+  updateMetric: (id: string, payload: Record<string, unknown>) =>
     request(`/semantic-models/metrics/${id}`, {
       method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteMetric: (id: string) =>
+    request(`/semantic-models/metrics/${id}`, { method: "DELETE" }),
+  setGlossaryStatus: (id: string, status: string) =>
+    request(`/semantic-models/glossary/${id}/status`, {
+      method: "PATCH",
       body: JSON.stringify({ status }),
     }),
-  setGlossaryStatus: (id: string, status: string) =>
+  createTerm: (payload: Record<string, unknown>) =>
+    request("/semantic-models/glossary", { method: "POST", body: JSON.stringify(payload) }),
+  updateTerm: (id: string, payload: Record<string, unknown>) =>
     request(`/semantic-models/glossary/${id}`, {
       method: "PATCH",
-      body: JSON.stringify({ status }),
+      body: JSON.stringify(payload),
     }),
+  deleteTerm: (id: string) => request(`/semantic-models/glossary/${id}`, { method: "DELETE" }),
   setRelationshipStatus: (id: string, status: string) =>
-    request(`/semantic-models/relationships/${id}`, {
+    request(`/semantic-models/relationships/${id}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status }),
     }),
+  createRelationship: (payload: Record<string, unknown>) =>
+    request("/semantic-models/relationships", { method: "POST", body: JSON.stringify(payload) }),
+  deleteRelationship: (id: string) =>
+    request(`/semantic-models/relationships/${id}`, { method: "DELETE" }),
   createMetric: (payload: Record<string, unknown>) =>
     request("/semantic-models/metrics", { method: "POST", body: JSON.stringify(payload) }),
   ask: (payload: { question: string; conversation_id?: string | null; source_id?: string | null }) =>
@@ -116,6 +139,36 @@ export const api = {
       ),
     }),
   cancelQuery: (id: string) => request<QueryOut>(`/queries/${id}/cancel`, { method: "POST" }),
+  actionToken: (id: string) =>
+    request<{ token: string; expires_at: string }>(`/actions/${id}/token`),
+  confirmAction: (id: string, token: string, confirmText?: string) =>
+    request<ActionInfo>(`/actions/${id}/confirm`, {
+      method: "POST",
+      body: JSON.stringify({ token, confirm_text: confirmText ?? null }),
+    }),
+  cancelAction: (id: string) =>
+    request<ActionInfo>(`/actions/${id}/cancel`, { method: "POST" }),
+  undoAction: (id: string) =>
+    request<ActionInfo>(`/actions/${id}/undo`, { method: "POST" }),
+  previewAction: (payload: Record<string, unknown>) =>
+    request<ActionInfo>("/actions/previews", { method: "POST", body: JSON.stringify(payload) }),
+  actionHistory: () => request<ActionInfo[]>("/actions"),
+  dataObjects: () => request<DataTable[]>("/data/objects"),
+  dataRows: (name: string, params: { limit?: number; offset?: number } = {}) => {
+    const search = new URLSearchParams();
+    if (params.limit) search.set("limit", String(params.limit));
+    if (params.offset) search.set("offset", String(params.offset));
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return request<DataTableRows>(`/data/objects/${encodeURIComponent(name)}/rows${suffix}`);
+  },
+  reports: () => request<Report[]>("/reports"),
+  createReport: (payload: { query_id: string; title: string; description?: string }) =>
+    request<Report>("/reports", { method: "POST", body: JSON.stringify(payload) }),
+  updateReport: (id: string, payload: { title?: string; description?: string }) =>
+    request<Report>(`/reports/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  deleteReport: (id: string) => request(`/reports/${id}`, { method: "DELETE" }),
+  resetDemoSource: (id: string) =>
+    request<Source>(`/sources/${id}/reset-demo`, { method: "POST" }),
   history: (params: { limit?: number; search?: string; state?: string } = {}) => {
     const search = new URLSearchParams();
     if (params.limit) search.set("limit", String(params.limit));

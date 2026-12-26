@@ -12,6 +12,7 @@ import {
   MenuIcon,
   SettingsIcon,
   ShieldIcon,
+  TableIcon,
   UsersIcon,
 } from "./Icons";
 
@@ -19,6 +20,7 @@ const PRIMARY = [
   { to: "/", label: "Overview", icon: GridIcon, end: true },
   { to: "/ask", label: "Ask QueryWise", icon: ChatIcon },
   { to: "/sources", label: "Data sources", icon: DatabaseIcon },
+  { to: "/data", label: "Browse data", icon: TableIcon },
   { to: "/reports", label: "Reports", icon: ChartIcon },
   { to: "/history", label: "Query history", icon: ClockIcon },
 ];
@@ -33,6 +35,7 @@ const TITLES: Record<string, string> = {
   "/": "Overview",
   "/ask": "Ask QueryWise",
   "/sources": "Data sources",
+  "/data": "Browse data",
   "/catalog": "Semantic catalog",
   "/reports": "Reports",
   "/history": "Query history",
@@ -152,7 +155,7 @@ export function AppShell() {
           <div className="top-actions">
             <span className="badge badge-live">
               <ShieldIcon width={13} height={13} />
-              Read-only access
+              {session?.permissions.includes("write_data") ? "Governed writes" : "Read-only access"}
             </span>
             <span className="avatar" title={session?.user.email}>
               {initials(session?.user.name ?? "?")}

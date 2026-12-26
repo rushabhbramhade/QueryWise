@@ -10,6 +10,10 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+# Bump when the generated schema changes, so an existing sandbox is rebuilt instead of
+# silently keeping an old shape.
+DEMO_DATA_VERSION = 2
+
 COUNTRIES = ["United Kingdom", "Germany", "France", "Netherlands", "Spain", "Ireland"]
 SEGMENTS = ["consumer", "small_business", "enterprise"]
 CHANNELS = ["web", "mobile_app", "marketplace", "retail"]
@@ -66,10 +70,10 @@ SCHEMA = """
 CREATE TABLE customers (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
-    email TEXT NOT NULL,
+    email TEXT,
     country TEXT NOT NULL,
     segment TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE products (
     id INTEGER PRIMARY KEY,
@@ -81,7 +85,7 @@ CREATE TABLE orders (
     id INTEGER PRIMARY KEY,
     customer_id INTEGER NOT NULL REFERENCES customers(id),
     status TEXT NOT NULL,
-    ordered_at TEXT NOT NULL,
+    ordered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     channel TEXT NOT NULL,
     currency TEXT NOT NULL
 );
@@ -97,7 +101,7 @@ CREATE TABLE refunds (
     id INTEGER PRIMARY KEY,
     order_id INTEGER NOT NULL REFERENCES orders(id),
     amount REAL NOT NULL,
-    refunded_at TEXT NOT NULL
+    refunded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE staff (
     id INTEGER PRIMARY KEY,
@@ -214,6 +218,24 @@ def build_demo_database(path: Path, now: datetime | None = None, seed: int = 202
                 for index, name in enumerate(FIRST_NAMES)
             ],
         )
+        conn.execute(f"PRAGMA user_version = {DEMO_DATA_VERSION}")
         conn.commit()
+    finally:
+        conn.close()
+
+
+def demo_data_version(path: Path) -> int:
+    """Read the generator version stamped into an existing demo database (0 when unknown)."""
+    path = Path(path)
+    if not path.exists():
+        return 0
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return 0
+    try:
+        return int(conn.execute("PRAGMA user_version").fetchone()[0])
+    except sqlite3.Error:
+        return 0
     finally:
         conn.close()

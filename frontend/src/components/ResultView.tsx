@@ -1,12 +1,14 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { QueryOut, ResultColumn } from "../lib/types";
 import {
+  decisionLabel,
   downloadCsv,
   formatDateTime,
   formatValue,
   titleCase,
   STATE_LABELS,
 } from "../lib/format";
+import { ActionPreviewCard } from "./ActionPreviewCard";
 import { DecisionBadge } from "./Badge";
 import {
   CheckIcon,
@@ -233,10 +235,14 @@ export function ResultView({
   onFollowUp?: () => void;
 }) {
   const [feedback, setFeedback] = useState<"correct" | "incorrect" | null>(null);
+  const [action, setAction] = useState(query.action);
   const provenance = query.provenance;
+
+  useEffect(() => setAction(query.action), [query.action]);
 
   if (query.state === "CLARIFICATION_REQUIRED") return null;
 
+  const stateLabel = STATE_LABELS[query.state] ?? query.state;
   const isProblem = [
     "UNSUPPORTED",
     "NOT_SUPPORTED",
@@ -247,16 +253,28 @@ export function ResultView({
     "CANCELLED",
   ].includes(query.state);
   const isSystemAnswer = query.answer_kind === "system_information" && !!query.system;
+  const isAction = !!action;
+  const isRecords = !!query.records;
 
   return (
     <article className="answer-card" aria-label="Answer">
       <div className="answer-head">
         <div className="answer-meta">
           <DecisionBadge decision={query.decision} />
-          {query.state === "DELIVERED" && !isSystemAnswer && (
+          {query.state === "DELIVERED" && !isSystemAnswer && !isAction && (
             <span className="badge badge-neutral">
               <ShieldIcon width={12} height={12} />
-              Read-only query
+              {isRecords ? "Read from approved tables" : "Read-only query"}
+            </span>
+          )}
+          {isAction && (
+            <span className="badge badge-warning">
+              <ShieldIcon width={12} height={12} />
+              {action?.status === "PREVIEW"
+                ? "Waits for confirmation"
+                : action?.status === "EXECUTED"
+                  ? "Change applied"
+                  : "Data change"}
             </span>
           )}
           {isSystemAnswer && <span className="badge badge-neutral">Application information</span>}
@@ -268,7 +286,7 @@ export function ResultView({
           <div className={`alert ${query.state === "DENIED" ? "alert-error" : "alert-warning"}`}>
             <ShieldIcon width={18} height={18} />
             <div>
-              <strong>{STATE_LABELS[query.state] ?? query.state}</strong>
+              {stateLabel !== decisionLabel(query.decision) && <strong>{stateLabel}</strong>}
               <p style={{ marginTop: 2 }}>{query.answer ?? query.error_message ?? "No answer."}</p>
               {query.state === "UNSUPPORTED" && (
                 <p className="tiny" style={{ marginTop: 6, opacity: 0.85 }}>
@@ -290,15 +308,24 @@ export function ResultView({
           </div>
         ) : isSystemAnswer ? (
           <SystemInfoCard query={query} />
+        ) : isAction && action ? (
+          <ActionPreviewCard action={action} onChange={setAction} />
         ) : (
           <p className="answer-text">{query.answer}</p>
         )}
 
         {provenance && (
           <div className="answer-meta">
-            <span className="context-chip">
-              <strong>Metric</strong> {provenance.metric_name} v{provenance.metric_version}
-            </span>
+            {provenance.metric_name && (
+              <span className="context-chip">
+                <strong>Metric</strong> {provenance.metric_name} v{provenance.metric_version}
+              </span>
+            )}
+            {provenance.object_label && (
+              <span className="context-chip">
+                <strong>Table</strong> {provenance.object_label}
+              </span>
+            )}
             {provenance.time_range && (
               <span className="context-chip">
                 <strong>Period</strong> {provenance.time_range.label}
@@ -321,7 +348,7 @@ export function ResultView({
         )}
       </div>
 
-      {!isProblem && (query.result || provenance) && (
+      {!isProblem && !isAction && (query.result || provenance) && (
         <div className="answer-body">
           <TrendChart query={query} />
           <ResultTable query={query} />
@@ -331,10 +358,25 @@ export function ResultView({
               <summary>How this was calculated</summary>
               <div className="evidence-body">
                 <dl className="kv">
-                  <dt>Metric definition</dt>
-                  <dd>{provenance.metric_definition || "—"}</dd>
-                  <dt>Metric owner</dt>
-                  <dd>{provenance.metric_owner}</dd>
+                  {provenance.metric_definition && (
+                    <>
+                      <dt>Metric definition</dt>
+                      <dd>{provenance.metric_definition}</dd>
+                      <dt>Metric owner</dt>
+                      <dd>{provenance.metric_owner || "—"}</dd>
+                    </>
+                  )}
+                  {query.records && (
+                    <>
+                      <dt>Table</dt>
+                      <dd>
+                        {query.records.object_label}
+                        {query.records.join_object ? ` joined to ${query.records.join_object}` : ""}
+                      </dd>
+                      <dt>Row limit</dt>
+                      <dd>{query.records.limit} rows per question</dd>
+                    </>
+                  )}
                   <dt>Source</dt>
                   <dd>
                     {provenance.source_name} · {provenance.connection_mode.replace(/_/g, " ")}

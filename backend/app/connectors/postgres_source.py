@@ -14,6 +14,8 @@ from .base import (
     ObjectInfo,
     QueryRequest,
     QueryResultData,
+    WriteRequest,
+    WriteResult,
     assert_safe_host,
     infer_sensitivity,
 )
@@ -211,6 +213,38 @@ class PostgresConnector:
                 rows=rows,
                 row_count=len(rows),
                 truncated=truncated,
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+
+        return await asyncio.to_thread(_run)
+
+    async def execute_write(self, request: WriteRequest) -> WriteResult:
+        """Run one validated single-record write in its own transaction."""
+
+        def _run() -> WriteResult:
+            started = time.perf_counter()
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute("SET LOCAL statement_timeout = %s", (request.timeout_ms,))
+                try:
+                    cur.execute(_to_psycopg(request.sql), request.params)
+                    affected = cur.rowcount if cur.rowcount is not None else 0
+                    conn.commit()
+                except Exception as exc:
+                    conn.rollback()
+                    text = str(exc).lower()
+                    if "unique" in text or "duplicate key" in text:
+                        raise ConnectorError(ErrorCategory.QUERY_REJECTED, "duplicate key") from exc
+                    if "foreign key" in text:
+                        raise ConnectorError(ErrorCategory.QUERY_REJECTED, "foreign key") from exc
+                    if "not-null" in text or "not null" in text:
+                        raise ConnectorError(ErrorCategory.QUERY_REJECTED, "not null") from exc
+                    if "permission denied" in text:
+                        raise ConnectorError(ErrorCategory.PERMISSION_DENIED, "source denied write access") from exc
+                    if "statement timeout" in text:
+                        raise ConnectorError(ErrorCategory.QUERY_TIMEOUT, "statement timeout") from exc
+                    raise ConnectorError(ErrorCategory.QUERY_REJECTED, type(exc).__name__) from exc
+            return WriteResult(
+                affected_rows=max(affected, 0),
                 duration_ms=int((time.perf_counter() - started) * 1000),
             )
 

@@ -4,6 +4,7 @@ import { AppShell } from "./components/AppShell";
 import { LoginPage } from "./pages/Login";
 import { OverviewPage } from "./pages/Overview";
 import { AskPage } from "./pages/Ask";
+import { DataPage } from "./pages/Data";
 import { SourcesPage } from "./pages/Sources";
 import { CatalogPage } from "./pages/Catalog";
 import { HistoryPage } from "./pages/History";
@@ -39,6 +40,7 @@ export default function App() {
         <Route path="/" element={<OverviewPage />} />
         <Route path="/ask" element={<AskPage />} />
         <Route path="/sources" element={<SourcesPage />} />
+        <Route path="/data" element={<DataPage />} />
         <Route path="/catalog" element={<CatalogPage />} />
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/history" element={<HistoryPage />} />

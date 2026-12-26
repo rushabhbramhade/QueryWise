@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -16,6 +17,8 @@ from ..connectors.base import ConnectorError, ErrorCategory
 from ..connectors.base import QueryRequest as ConnectorQueryRequest
 from ..connectors.registry import build_connector
 from ..db import session_scope
+from ..llm import LLMError, LLMUnavailable, build_provider
+from ..llm.registry import describe_configuration
 from ..models import (
     Clarification,
     Conversation,
@@ -29,13 +32,12 @@ from ..models import (
 )
 from ..schemas import ClarificationAnswer
 from ..security import ROLE_PERMISSIONS, AuthContext
-from ..llm import LLMError, LLMUnavailable, build_provider
-from ..llm.registry import describe_configuration
-from . import nlu
+from . import actions, nlu
 from .guard import validate_sql
+from .help import HELP_TOPICS, help_answer
 from .intent import detect_intent, detect_without_catalog
 from .planner import build_plan
-from .system_info import build_answer
+from .records import RecordPlan, RecordsError, build_record_plan
 from .semantic import load_catalog, semantic_version
 from .summarize import (
     freshness_label,
@@ -43,6 +45,7 @@ from .summarize import (
     summarize,
     validate_result,
 )
+from .system_info import build_answer
 
 logger = logging.getLogger("querywise.orchestrator")
 
@@ -128,11 +131,16 @@ def _system_answer_text(payload) -> str:
 
 
 def _answer_system_question(
-    db: Session, auth: AuthContext, query: QueryRequest, timings: dict[str, int], kind: str
+    db: Session,
+    auth: AuthContext,
+    query: QueryRequest,
+    timings: dict[str, int],
+    kind: str,
+    object_name: str | None = None,
 ) -> None:
     """Answer an application question from workspace state. No SQL, no source read."""
     started = time.perf_counter()
-    payload = build_answer(db, query.tenant_id, kind)
+    payload = build_answer(db, query.tenant_id, kind, object_name=object_name)
     timings["answer_ms"] = int((time.perf_counter() - started) * 1000)
     query.intent = {"intent_type": "system_information", "question_type": kind, "system": payload.model_dump()}
     query.model_provider = "deterministic"
@@ -163,6 +171,266 @@ def _answer_system_question(
         "query",
         query.id,
         detail={"question_type": kind},
+        correlation_id=query.correlation_id,
+    )
+    db.commit()
+
+
+def _answer_help(
+    db: Session, auth: AuthContext, query: QueryRequest, timings: dict[str, int], help_key: str
+) -> None:
+    """Explain a feature from the curated help catalogue. No model call, no SQL."""
+    topic = next((item for item in HELP_TOPICS if item.key == help_key), None)
+    if topic is None:
+        _finish(db, query, "UNSUPPORTED", "I do not have help for that yet.", "UNSUPPORTED", timings)
+        return
+    payload = help_answer(topic)
+    query.intent = {
+        "intent_type": "system_information",
+        "question_type": f"help:{help_key}",
+        "system": payload.model_dump(),
+    }
+    query.model_provider = "deterministic"
+    query.model_name = "help-catalogue-v1"
+    query.validation = {
+        "status": "passed",
+        "checks": [
+            {
+                "name": "no_sql_executed",
+                "passed": True,
+                "detail": "Answered from the built-in help catalogue; no source database was queried.",
+            }
+        ],
+        "limitations": [],
+    }
+    answer = _system_answer_text(payload)
+    _finish(db, query, "DELIVERED", answer, "CLEAR", timings)
+    _assistant_message(db, query, answer, {"kind": "help", "query_id": query.id, "topic": help_key})
+    audit.record(
+        db,
+        auth,
+        "query.help",
+        "query",
+        query.id,
+        detail={"topic": help_key},
+        correlation_id=query.correlation_id,
+    )
+    db.commit()
+
+
+def _records_answer_text(plan: RecordPlan, result, source: DataSource, kind: str) -> str:
+    rows = result.row_count
+    if kind == "aggregate":
+        if rows == 0:
+            return f"No rows in {plan.object_label} matched, so there is no value to report."
+        row = result.rows[0]
+        alias = next(iter(plan.labels))
+        value = row.get(alias)
+        label = plan.labels.get(alias, alias)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            formatted = f"{value:,.2f}".rstrip("0").rstrip(".")
+        else:
+            formatted = str(value)
+        scope = f" grouped by {', '.join(plan.group_by)}" if plan.group_by else ""
+        return f"{label} for {plan.object_label}{scope} is {formatted}. Read from {source.name}."
+    if rows == 0:
+        return (
+            f"No {plan.object_label} records matched those filters in {source.name}. "
+            "Adjust the filters and try again."
+        )
+    joined = f" joined with {plan.join_label}" if plan.join_label else ""
+    return (
+        f"Here are {rows} {plan.object_label} record{'' if rows == 1 else 's'}{joined} "
+        f"from {source.name}."
+    )
+
+
+async def _answer_records(
+    db: Session,
+    auth: AuthContext,
+    query: QueryRequest,
+    catalog,
+    spec,
+    timings: dict[str, int],
+    kind: str,
+) -> None:
+    """Run one bounded, guard-validated SELECT over approved objects."""
+    settings = get_settings()
+    source = catalog.source
+    plan_started = time.perf_counter()
+    try:
+        plan = build_record_plan(spec, catalog, settings.max_rows)
+    except RecordsError as exc:
+        _finish(db, query, "UNSUPPORTED", exc.message, "UNSUPPORTED", timings)
+        _assistant_message(db, query, exc.message, {"kind": "unsupported", "query_id": query.id})
+        audit.record(
+            db,
+            auth,
+            "query.records_rejected",
+            "query",
+            query.id,
+            detail={"code": exc.code},
+            correlation_id=query.correlation_id,
+        )
+        db.commit()
+        return
+
+    validation = validate_sql(plan.sql, source.dialect, catalog.objects, settings.max_rows, settings.max_sql_bytes)
+    timings["plan_ms"] = int((time.perf_counter() - plan_started) * 1000)
+    if not validation.ok:
+        message = (
+            "I built a query for that request, but the safety policy blocked it. No data was read."
+        )
+        query.validation = validation.as_dict()
+        query.state = "REJECTED"
+        query.error_code = validation.code
+        _finish(db, query, "REJECTED", message, "CLEAR", timings)
+        _assistant_message(db, query, message, {"kind": "rejected", "query_id": query.id})
+        audit.record(
+            db,
+            auth,
+            "query.rejected",
+            "query",
+            query.id,
+            outcome="blocked",
+            detail={"code": validation.code, "object": plan.object_name},
+            correlation_id=query.correlation_id,
+        )
+        db.commit()
+        return
+
+    query.sql = validation.sql
+    query.sql_params = plan.params
+    query.state = "READY_TO_EXECUTE"
+    db.commit()
+
+    execute_started = time.perf_counter()
+    try:
+        result = await build_connector(source).execute_query(
+            ConnectorQueryRequest(
+                sql=validation.sql,
+                params=plan.params,
+                max_rows=settings.max_rows,
+                timeout_ms=settings.statement_timeout_ms,
+            )
+        )
+    except ConnectorError as exc:
+        timings["execution_ms"] = int((time.perf_counter() - execute_started) * 1000)
+        state = {
+            ErrorCategory.QUERY_TIMEOUT: "TIMED_OUT",
+            ErrorCategory.CANCELLED: "CANCELLED",
+        }.get(exc.category, "FAILED")
+        query.error_code = exc.category
+        _finish(db, query, state, exc.safe_message, "CLEAR", timings)
+        _assistant_message(db, query, exc.safe_message, {"kind": "error", "query_id": query.id, "code": exc.category})
+        audit.record(
+            db,
+            auth,
+            "query.failed",
+            "query",
+            query.id,
+            outcome="error",
+            detail={"category": exc.category, "object": plan.object_name},
+            correlation_id=query.correlation_id,
+        )
+        db.commit()
+        return
+    timings["execution_ms"] = int((time.perf_counter() - execute_started) * 1000)
+
+    execution = QueryExecution(
+        tenant_id=query.tenant_id,
+        query_id=query.id,
+        status="PARTIAL" if result.truncated else "SUCCEEDED",
+        columns=[
+            {
+                "name": column["name"],
+                "label": plan.labels.get(column["name"], column["label"]),
+                "type": column.get("type", "text"),
+            }
+            for column in plan.columns
+        ],
+        rows=result.rows,
+        row_count=result.row_count,
+        truncated=result.truncated,
+        duration_ms=result.duration_ms,
+        result_hash=hashlib.sha256(
+            json.dumps(result.rows, sort_keys=True, default=str).encode()
+        ).hexdigest(),
+        freshness={
+            "mode": source.freshness_mode,
+            "label": freshness_label(source),
+            "watermark": source.freshness_watermark.isoformat() if source.freshness_watermark else None,
+            "queried_at": _now().isoformat(),
+        },
+        executed_at=utcnow(),
+    )
+    db.add(execution)
+
+    answer = _records_answer_text(plan, result, source, kind)
+    limitations = [
+        f"Results are capped at {plan.limit} rows per request; page through with offset for more."
+        if not plan.is_aggregate
+        else "Aggregates are computed by the database over the approved scope only."
+    ]
+    if plan.filters_applied:
+        limitations.append("Only the filters shown were applied; no implicit date filter was added.")
+    if result.truncated:
+        limitations.append("The result was truncated by the row cap.")
+
+    query.intent = {
+        "intent_type": "records",
+        "answer_kind": kind,
+        "object": plan.object_name,
+        "records": {
+            "object_name": plan.object_name,
+            "object_label": plan.object_label,
+            "is_aggregate": plan.is_aggregate,
+            "limit": plan.limit,
+            "offset": plan.offset,
+            "filters": plan.filters_applied,
+            "group_by": plan.group_by,
+            "join_object": plan.join_object,
+            "join_label": plan.join_label,
+        },
+    }
+    query.validation = {
+        **validation.as_dict(),
+        "checks": validation.as_dict()["checks"]
+        + [{"name": "row_count", "passed": True, "detail": f"{result.row_count} rows returned."}],
+        "limitations": limitations,
+    }
+    query.model_provider = "deterministic"
+    query.model_name = "record-planner-v1"
+    query.state = "ANSWER_READY"
+    _finish(db, query, "DELIVERED", answer, "CLEAR", timings)
+
+    conversation = db.get(Conversation, query.conversation_id) if query.conversation_id else None
+    if conversation:
+        context = dict(conversation.context or {})
+        context["last_records"] = {
+            "object": plan.object_name,
+            "filters": plan.filters_applied,
+            "limit": plan.limit,
+            "offset": plan.offset,
+            "answer_kind": kind,
+        }
+        conversation.context = context
+    _assistant_message(
+        db, query, answer, {"kind": "records", "query_id": query.id, "execution_id": execution.id}
+    )
+    audit.record(
+        db,
+        auth,
+        "query.records",
+        "query",
+        query.id,
+        detail={
+            "object": plan.object_name,
+            "kind": kind,
+            "row_count": result.row_count,
+            "limit": plan.limit,
+            "sql_sha256": hashlib.sha256(validation.sql.encode()).hexdigest(),
+        },
         correlation_id=query.correlation_id,
     )
     db.commit()
@@ -202,6 +470,171 @@ async def _interpret_with_model(
     timings["interpretation_ms"] = int((time.perf_counter() - started) * 1000)
     record.update(status="ok", provider=provider.name, model=completion.model)
     return proposal, record
+
+
+def _answer_conversation(
+    db: Session, auth: AuthContext, query: QueryRequest, timings: dict[str, int], message: str
+) -> None:
+    query.intent = {"intent_type": "conversation", "answer_kind": "conversation"}
+    query.model_provider = "deterministic"
+    query.model_name = "conversation-v1"
+    query.validation = {
+        "status": "passed",
+        "checks": [
+            {
+                "name": "no_sql_executed",
+                "passed": True,
+                "detail": "Conversational message; no query was planned.",
+            }
+        ],
+        "limitations": [],
+    }
+    _finish(db, query, "DELIVERED", message, "CLEAR", timings)
+    _assistant_message(db, query, message, {"kind": "conversation", "query_id": query.id})
+    db.commit()
+
+
+ACTION_DENIED_CODES = {"FORBIDDEN", "SOURCE_READ_ONLY"}
+ACTION_UNSUPPORTED_CODES = {"OBJECT_NOT_IN_SCOPE", "OBJECT_READ_ONLY", "NO_PRIMARY_KEY", "OPERATION_UNSUPPORTED"}
+ACTION_CLARIFY_CODES = {"KEY_REQUIRED", "REQUIRED_FIELDS_MISSING", "NOTHING_TO_UPDATE"}
+
+
+def _missing_prompt(draft, catalog) -> tuple[str, str]:
+    table = draft.object_name or "table"
+    if "table" in draft.missing:
+        return (
+            "Which table should I change?",
+            "A data change needs an approved table before I can build a preview.",
+        )
+    if "record identifier" in draft.missing:
+        return (
+            f"Which {table} record should I change?",
+            "Data changes are scoped to one record, identified by its primary key.",
+        )
+    if "new values" in draft.missing:
+        return (
+            f"What should change on that {table} record?",
+            "Tell me the field and the new value, for example: status to completed.",
+        )
+    return (
+        f"Which fields should the new {table} record have?",
+        "Give the field values, for example: name=Ada, email=ada@example.com.",
+    )
+
+
+def _preview_action(
+    db: Session, auth: AuthContext, query: QueryRequest, draft, timings: dict[str, int], catalog
+) -> None:
+    """Turn a recognised change request into a stored preview. Nothing is written here."""
+    if draft.missing:
+        prompt, reason = _missing_prompt(draft, catalog)
+        from .intent import ClarificationSpec
+
+        _clarification_for(
+            db,
+            query,
+            ClarificationSpec(prompt=prompt, reason=reason, field=draft.missing[0], options=[]),
+            timings,
+        )
+        return
+
+    key = {draft.key_field: draft.key_value} if draft.key_field and draft.key_value else None
+    try:
+        if key is None and getattr(draft, "lookup", None):
+            key = actions.resolve_key(
+                db, auth, catalog.source.id, draft.object_name or "", draft.lookup
+            )
+        action, _token = actions.preview(
+            db,
+            auth,
+            source_id=catalog.source.id,
+            object_name=draft.object_name or "",
+            operation=draft.operation,
+            key=key,
+            values=draft.values,
+        )
+    except actions.ActionError as exc:
+        query.decision = "DENIED" if exc.code in ACTION_DENIED_CODES else "CLEAR"
+        if exc.code in ACTION_DENIED_CODES:
+            _finish(db, query, "DENIED", exc.message, "DENIED", timings)
+            _assistant_message(db, query, exc.message, {"kind": "denied", "query_id": query.id})
+            audit.record(
+                db,
+                auth,
+                "query.denied",
+                "query",
+                query.id,
+                outcome="denied",
+                detail={"code": exc.code, "operation": draft.operation},
+                correlation_id=query.correlation_id,
+            )
+        elif exc.code in ACTION_UNSUPPORTED_CODES:
+            _finish(db, query, "UNSUPPORTED", exc.message, "UNSUPPORTED", timings)
+            _assistant_message(db, query, exc.message, {"kind": "unsupported", "query_id": query.id})
+        elif exc.code in ACTION_CLARIFY_CODES:
+            from .intent import ClarificationSpec
+
+            _clarification_for(
+                db,
+                query,
+                ClarificationSpec(
+                    prompt=exc.message,
+                    reason="A data change needs complete, valid values before a preview can be built.",
+                    field="action",
+                    options=[],
+                ),
+                timings,
+            )
+            return
+        else:
+            _finish(db, query, "DELIVERED", exc.message, "CLEAR", timings)
+            _assistant_message(db, query, exc.message, {"kind": "action_error", "query_id": query.id})
+        db.commit()
+        return
+
+    verb = {"create": "Create", "update": "Update", "delete": "Delete"}[action.operation]
+    answer = (
+        f"{verb} preview for {action.object_name.replace('_', ' ')}: "
+        f"{len((action.preview or {}).get('changes', []))} field(s) affected. "
+        "Review the change and confirm it to apply. Nothing has been written yet."
+    )
+    query.intent = {
+        "intent_type": "action",
+        "answer_kind": "action_preview",
+        "action_id": action.id,
+        "operation": action.operation,
+        "object": action.object_name,
+    }
+    query.validation = {
+        "status": "passed",
+        "checks": [
+            {
+                "name": "preview_only",
+                "passed": True,
+                "detail": "No statement was executed; the change waits for explicit confirmation.",
+            }
+        ],
+        "limitations": [
+            "The preview expires after 10 minutes.",
+            "If the record changes before you confirm, the action is rejected and must be previewed again.",
+        ],
+    }
+    query.model_provider = "deterministic"
+    query.model_name = "action-engine-v1"
+    _finish(db, query, "ACTION_REQUIRED", answer, "CLEAR", timings)
+    _assistant_message(
+        db, query, answer, {"kind": "action_preview", "query_id": query.id, "action_id": action.id}
+    )
+    audit.record(
+        db,
+        auth,
+        "action.previewed",
+        "query",
+        query.id,
+        detail={"action_id": action.id, "operation": action.operation, "object": action.object_name},
+        correlation_id=query.correlation_id,
+    )
+    db.commit()
 
 
 def _clarification_for(
@@ -364,7 +797,27 @@ async def run_pipeline(query_id: str) -> None:
         timings["intent_ms"] = int((time.perf_counter() - intent_started) * 1000)
 
         if outcome.system_kind:
-            _answer_system_question(db, auth, query, timings, outcome.system_kind)
+            _answer_system_question(
+                db, auth, query, timings, outcome.system_kind, outcome.object_name
+            )
+            return
+
+        if outcome.answer_kind == "conversation":
+            _answer_conversation(db, auth, query, timings, outcome.message)
+            return
+
+        if outcome.help_key:
+            _answer_help(db, auth, query, timings, outcome.help_key)
+            return
+
+        if outcome.records is not None:
+            await _answer_records(
+                db, auth, query, catalog, outcome.records, timings, outcome.answer_kind or "records"
+            )
+            return
+
+        if outcome.action is not None:
+            _preview_action(db, auth, query, outcome.action, timings, catalog)
             return
 
         if outcome.decision == "AMBIGUOUS" and outcome.clarification:
@@ -649,6 +1102,22 @@ async def run_pipeline(query_id: str) -> None:
         db.commit()
 
 
+FIELD_ANSWER = re.compile(r"^([A-Za-z_]{2,30})\s*(?:is|=|:)\s*(\S.*)$")
+
+
+def _clarified_question(question: str, free_text: str) -> str:
+    """Keep the original request and add the detail the user just gave.
+
+    "Add a product named Widget priced at 9.99" plus "category is hardware" becomes one
+    sentence again, so the change is still recognised instead of being read as a new question.
+    """
+    detail = free_text.strip().rstrip(".")
+    match = FIELD_ANSWER.match(detail)
+    if match:
+        detail = f"{match.group(1).lower()}={match.group(2).strip()}"
+    return f"{question.rstrip().rstrip(',')}, {detail}"
+
+
 async def submit_clarification(
     db: Session, auth: AuthContext, query_id: str, answer: ClarificationAnswer
 ) -> QueryRequest:
@@ -685,7 +1154,13 @@ async def submit_clarification(
             context = dict(conversation.context or {})
             context.setdefault("resolved", {})
             conversation.context = context
-        follow_up = start_query(db, auth, answer.free_text, query.conversation_id, query.source_id)
+        follow_up = start_query(
+            db,
+            auth,
+            _clarified_question(query.question, answer.free_text),
+            query.conversation_id,
+            query.source_id,
+        )
         db.commit()
         await run_pipeline(follow_up.id)
         return follow_up

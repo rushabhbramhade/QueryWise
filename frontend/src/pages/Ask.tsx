@@ -113,14 +113,12 @@ export function AskPage() {
     }
   };
 
-  const saveReport = (query: QueryOut) => {
+  const saveReport = async (query: QueryOut) => {
     try {
-      const stored = JSON.parse(localStorage.getItem("qw_saved_reports") ?? "[]") as unknown[];
-      stored.unshift({ id: query.id, question: query.question, saved_at: new Date().toISOString() });
-      localStorage.setItem("qw_saved_reports", JSON.stringify(stored.slice(0, 30)));
-      toast("Saved to reports in this browser.", "success");
-    } catch {
-      toast("Could not save this report.", "error");
+      await api.createReport({ query_id: query.id, title: query.question.slice(0, 160) });
+      toast("Saved as a report for this workspace.", "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not save this report.", "error");
     }
   };
 
@@ -135,13 +133,13 @@ export function AskPage() {
           <div className="eyebrow">Conversational workspace</div>
           <h1>Ask QueryWise</h1>
           <p>
-            Questions are matched to approved metrics. If two definitions would change the answer,
-            you get one focused question before anything runs.
+            Ask about approved metrics or the tables behind them. Changes are previewed first and
+            only applied when you confirm them.
           </p>
         </div>
         <div className="row" style={{ gap: 8 }}>
-          <span className="badge badge-live">Approved metrics only</span>
-          <span className="badge badge-neutral">Read-only</span>
+          <span className="badge badge-live">Approved data only</span>
+          <span className="badge badge-neutral">Changes need confirmation</span>
         </div>
       </div>
 
@@ -217,9 +215,9 @@ export function AskPage() {
                   <div className="row">
                     <button
                       className="btn btn-ghost btn-sm"
-                      onClick={() => saveReport(exchange.query!)}
+                      onClick={() => void saveReport(exchange.query!)}
                     >
-                      <BookIcon width={14} height={14} /> Save this question to reports
+                      <BookIcon width={14} height={14} /> Save as report
                     </button>
                     {exchange.query.provenance && (
                       <span className="tiny muted">
