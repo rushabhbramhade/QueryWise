@@ -1,0 +1,27 @@
+:root {
+  color-scheme: light;
+  --qw-ink-950: #17231F;
+  --qw-ink-900: #202E28;
+  --qw-ink-700: #43534D;
+  --qw-moss-700: #176B5B;
+  --qw-moss-600: #21806D;
+  --qw-mint-100: #E4F2EC;
+  --qw-canvas: #F5F7F4;
+  --qw-surface: #FFFFFF;
+  --qw-line: #E3E9E4;
+  --qw-muted: #75837D;
+  --qw-amber-700: #9B641C;
+  --qw-amber-100: #FFF3DC;
+  --qw-red-700: #A23F3F;
+  --qw-red-100: #FBEAEA;
+  --qw-blue-700: #365F9D;
+  --qw-blue-100: #EAF1FB;
+  --qw-radius-sm: 10px;
+  --qw-radius-md: 14px;
+  --qw-radius-lg: 18px;
+  --qw-radius-xl: 24px;
+  --qw-shadow-card: 0 8px 28px rgba(23, 35, 31, 0.045);
+  --qw-shadow-popover: 0 18px 48px rgba(23, 35, 31, 0.15);
+  --qw-font-sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --qw-font-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
